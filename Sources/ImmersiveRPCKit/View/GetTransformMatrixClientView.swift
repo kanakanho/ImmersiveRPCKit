@@ -45,14 +45,14 @@ struct GetTransformMatrixClientView: View {
 #Preview {
     let send = ExchangeDataWrapper()
     let receive = ExchangeDataWrapper()
-    let peers = MCPeerIDUUIDWrapper()
+    let peers = PeerDirectory()
     let coordinateTransforms = CoordinateTransforms()
 
     GetTransformMatrixClientView(
         rpcModel: RPCModel(
             sendExchangeDataWrapper: send,
             receiveExchangeDataWrapper: receive,
-            mcPeerIDUUIDWrapper: peers,
+            peerDirectory: peers,
             entities: [RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)]
         ),
         coordinateTransforms: coordinateTransforms

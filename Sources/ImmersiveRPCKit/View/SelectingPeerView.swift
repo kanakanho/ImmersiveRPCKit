@@ -9,7 +9,7 @@ import SwiftUI
 
 struct SelectingPeerView: View {
     private var rpcModel: RPCModel
-    @State var peerIDHash: Int!
+    @State var selectedPeerId: UUID?
     @State private var errorMessage: String = ""
 
     init(rpcModel: RPCModel) {
@@ -20,10 +20,10 @@ struct SelectingPeerView: View {
         VStack {
             Text("2. 近くにいる人を選択").font(.title)
             Divider()
-            Picker("", selection: $peerIDHash) {
-                Text("選ぶ").tag(nil as Int?)
-                ForEach(rpcModel.mcPeerIDUUIDWrapper.standby, id: \.hash) { peerId in
-                    Text(String(peerId.displayName)).tag(peerId.hash)
+            Picker("", selection: $selectedPeerId) {
+                Text("選ぶ").tag(nil as UUID?)
+                ForEach(rpcModel.peerDirectory.connectedPeerIds, id: \.self) { peerId in
+                    Text(peerId.uuidString).tag(peerId as UUID?)
                 }
             }
             Spacer()
@@ -47,16 +47,19 @@ struct SelectingPeerView: View {
     }
 
     private func confirmSelectClient() {
-        if peerIDHash != nil {
+        if let selectedPeerId {
             // 通信相手の peerId の登録
-            let initPeerRPCResult = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.initOtherPeer(.init(peerId: peerIDHash))))
+            let initPeerRPCResult = rpcModel.run(
+                localOnly: CoordinateTransformEntity.localRequest(.initOtherPeer(.init(peerId: selectedPeerId)))
+            )
             if case .failure(let e) = initPeerRPCResult {
                 errorMessage = e.message
                 return
             }
 
-            // hash値が大きい方をホストとする
-            let nextState: CoordinateTransforms.CoordinateSession.PreparationState = rpcModel.mcPeerIDUUIDWrapper.mine.hash > peerIDHash ? .getTransformMatrixHost : .getTransformMatrixClient
+            // UUID 文字列の辞書順でホストを決定
+            let isHost = rpcModel.peerDirectory.localPeerId.uuidString > selectedPeerId.uuidString
+            let nextState: CoordinateTransforms.CoordinateSession.PreparationState = isHost ? .getTransformMatrixHost : .getTransformMatrixClient
             // 次の画面に遷移する
             let setStateRPCResult = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.setState(.init(state: nextState))))
             if case .failure(let e) = setStateRPCResult {
@@ -73,14 +76,14 @@ struct SelectingPeerView: View {
 #Preview {
     let send = ExchangeDataWrapper()
     let receive = ExchangeDataWrapper()
-    let peers = MCPeerIDUUIDWrapper()
+    let peers = PeerDirectory()
     let coordinateTransforms = CoordinateTransforms()
 
     SelectingPeerView(
         rpcModel: RPCModel(
             sendExchangeDataWrapper: send,
             receiveExchangeDataWrapper: receive,
-            mcPeerIDUUIDWrapper: peers,
+            peerDirectory: peers,
             entities: [RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)]
         )
     )
