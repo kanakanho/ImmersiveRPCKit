@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MultipeerConnectivity
 import OSLog
 import Observation
 import simd
@@ -20,16 +21,13 @@ struct RequestSchema: Encodable {
     /// 通信の一意な ID
     let id: UUID
     /// 通信元の Peer の一意な ID
-    let peerId: UUID
-    /// 再送時に使用する送信先 Peer ID（ワイヤーフォーマットには含めない）
-    let targetPeerId: UUID?
+    let peerId: Int
     /// RPC のメソッド（型消去済み）
     let method: AnyRPCMethod
 
-    init(id: UUID = UUID(), peerId: UUID, targetPeerId: UUID? = nil, method: AnyRPCMethod) {
+    init(id: UUID = UUID(), peerId: Int, method: AnyRPCMethod) {
         self.id = id
         self.peerId = peerId
-        self.targetPeerId = targetPeerId
         self.method = method
     }
 
@@ -55,8 +53,7 @@ extension RequestSchema: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(UUID.self, forKey: .id)
-        self.peerId = try container.decode(UUID.self, forKey: .peerId)
-        self.targetPeerId = nil
+        self.peerId = try container.decode(Int.self, forKey: .peerId)
         let methodContainer = try container.nestedContainer(
             keyedBy: DynamicCodingKey.self, forKey: .method)
         guard let entityKey = methodContainer.allKeys.first else {
@@ -98,7 +95,7 @@ extension RequestSchema: Decodable {
 /// let rpcModel = RPCModel(
 ///     sendExchangeDataWrapper: send,
 ///     receiveExchangeDataWrapper: receive,
-///     peerDirectory: peerDirectory,
+///     mcPeerIDUUIDWrapper: peerWrapper,
 ///     entities: [
 ///         RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)
 ///     ]
@@ -118,7 +115,7 @@ public class RPCModel {
     /// この RPCModel 専用のレジストリインスタンス。
     let methodRegistry = MethodRegistry()
 
-    public var peerDirectory: PeerDirectory
+    public var mcPeerIDUUIDWrapper = MCPeerIDUUIDWrapper()
 
     /// `run(transforming:_:)` で使用するアフィン行列のプロバイダ
     ///
@@ -129,7 +126,7 @@ public class RPCModel {
     ///     coordinateTransforms.affineMatrixs[peerId]
     /// }
     /// ```
-    public var affineMatrixProvider: ((UUID) -> simd_float4x4?)?
+    public var affineMatrixProvider: ((Int) -> simd_float4x4?)?
 
     private let jsonDecoder = JSONDecoder()
     private let jsonEncoder = JSONEncoder()
@@ -141,19 +138,19 @@ public class RPCModel {
     /// - Parameters:
     ///   - sendExchangeDataWrapper: 送信用ラッパー
     ///   - receiveExchangeDataWrapper: 受信用ラッパー
-    ///   - peerDirectory: Peer ID 管理ディレクトリ
+    ///   - mcPeerIDUUIDWrapper: Peer ID 管理ラッパー
     ///   - entities: 利用する Entity の登録エントリ（`RPCEntityRegistration<E>(handler:)` で生成）
     public init(
         sendExchangeDataWrapper: ExchangeDataWrapper,
         receiveExchangeDataWrapper: ExchangeDataWrapper,
-        peerDirectory: PeerDirectory,
+        mcPeerIDUUIDWrapper: MCPeerIDUUIDWrapper,
         entities: [any RPCEntityRegistrable] = [],
         retriesTimeout: TimeInterval = 1.0,
         maxRetries: Int = 3
     ) {
         self.sendExchangeDataWrapper = sendExchangeDataWrapper
         self.receiveExchangeDataWrapper = receiveExchangeDataWrapper
-        self.peerDirectory = peerDirectory
+        self.mcPeerIDUUIDWrapper = mcPeerIDUUIDWrapper
         self.requestQueue = RequestQueue(timeout: retriesTimeout, maxRetries: maxRetries)
 
         jsonDecoder.userInfo[.methodRegistry] = methodRegistry
@@ -270,7 +267,7 @@ public class RPCModel {
     ///
     /// ```swift
     /// rpcModel.run(
-    ///     remoteOnly: ChatEntity.request(.directMessage(.init(text: "hi")), to: peerId),
+    ///     remoteOnly: ChatEntity.request(.directMessage(.init(text: "hi")), to: 0),
     ///     toEach: .peers([peer1, peer2])
     /// )
     /// ```
@@ -313,7 +310,7 @@ public class RPCModel {
     ///
     /// ```swift
     /// rpcModel.run(
-    ///     syncAll: ChatEntity.request(.directMessage(.init(text: "hi")), to: peerId),
+    ///     syncAll: ChatEntity.request(.directMessage(.init(text: "hi")), to: 0),
     ///     toEach: .all
     /// )
     /// ```
@@ -339,7 +336,7 @@ public class RPCModel {
 
     /// 各 Peer に合わせて手動で変換した UnicastRequest を送信する（クロージャ版）
     ///
-    /// 自端末（`peerDirectory.localPeerId`）はローカル実行のみ行われ、送信はされません。
+    /// 自端末（`mine.hash`）はローカル実行のみ行われ、送信はされません。
     /// `nil` を返した Peer はスキップされます。
     ///
     /// ```swift
@@ -354,10 +351,10 @@ public class RPCModel {
     @discardableResult
     public func run(
         transforming target: RPCUnicastMultiTarget = .all,
-        requestFor: (UUID) -> RPCUnicastRequest?
+        requestFor: (Int) -> RPCUnicastRequest?
     ) -> [RPCResult] {
-        let localPeerId = peerDirectory.localPeerId
-        if let localRequest = requestFor(localPeerId) {
+        let myHash = mcPeerIDUUIDWrapper.mine.hash
+        if let localRequest = requestFor(myHash) {
             let localResult = methodRegistry.execute(localRequest.method)
             if case .failure = localResult {
                 return [localResult]
@@ -385,7 +382,7 @@ public class RPCModel {
         transforming target: RPCUnicastMultiTarget = .all,
         _ entityType: E.Type,
         _ method: E.UnicastMethod,
-        affineMatrixFor: (UUID) -> simd_float4x4?
+        affineMatrixFor: (Int) -> simd_float4x4?
     ) -> [RPCResult] where E.UnicastMethod: RPCTransformableUnicastMethod {
         let localResult = methodRegistry.execute(
             AnyRPCMethod(entityKey: E.codingKey, unicastMethod: method)
@@ -426,10 +423,10 @@ public class RPCModel {
 
     // MARK: - run private helpers
 
-    private func resolvedPeerIds(for target: RPCUnicastMultiTarget) -> [UUID] {
+    private func resolvedPeerIds(for target: RPCUnicastMultiTarget) -> [Int] {
         switch target {
         case .all:
-            return peerDirectory.connectedPeerIds
+            return mcPeerIDUUIDWrapper.standby.map(\.hash)
         case .peer(let id):
             return [id]
         case .peers(let ids):
@@ -443,7 +440,7 @@ public class RPCModel {
     @discardableResult
     func send(_ request: RPCBroadcastRequest) -> RPCResult {
         let schema = RequestSchema(
-            peerId: peerDirectory.localPeerId,
+            peerId: mcPeerIDUUIDWrapper.mine.hash,
             method: request.method
         )
         guard let requestData = try? jsonEncoder.encode(schema) else {
@@ -460,8 +457,7 @@ public class RPCModel {
     @discardableResult
     func send(_ request: RPCUnicastRequest) -> RPCResult {
         let schema = RequestSchema(
-            peerId: peerDirectory.localPeerId,
-            targetPeerId: request.targetPeerId,
+            peerId: mcPeerIDUUIDWrapper.mine.hash,
             method: request.method
         )
         guard let requestData = try? jsonEncoder.encode(schema) else {
@@ -506,12 +502,12 @@ public class RPCModel {
 
     /// エラーを特定 Peer へ送信（内部ヘルパー）
     @discardableResult
-    func error(message: String, to peerId: UUID) -> RPCResult {
+    func error(message: String, to peerId: Int) -> RPCResult {
         let method = AnyRPCMethod(
             entityKey: ErrorEntitiy.codingKey,
             unicastMethod: ErrorEntitiy.UnicastMethod.error(.init(errorMessage: message))
         )
-        let schema = RequestSchema(peerId: peerDirectory.localPeerId, method: method)
+        let schema = RequestSchema(peerId: mcPeerIDUUIDWrapper.mine.hash, method: method)
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("\"\(message)\" の送信エンコードに失敗しました"))
         }
@@ -521,12 +517,12 @@ public class RPCModel {
     }
 
     /// Acknowledgment を特定 Peer へ送信（内部ヘルパー）
-    private func sendAcknowledgment(requestId: UUID, to peerId: UUID) {
+    private func sendAcknowledgment(requestId: UUID, to peerId: Int) {
         let method = AnyRPCMethod(
             entityKey: AcknowledgmentEntity.codingKey,
             unicastMethod: AcknowledgmentEntity.UnicastMethod.ack(.init(requestId: requestId))
         )
-        let schema = RequestSchema(peerId: peerDirectory.localPeerId, method: method)
+        let schema = RequestSchema(peerId: mcPeerIDUUIDWrapper.mine.hash, method: method)
         guard let requestData = try? jsonEncoder.encode(schema) else {
             print("[ImmersiveRPCKit] Failed to encode acknowledgment")
             return
@@ -540,8 +536,8 @@ public class RPCModel {
             print("[ImmersiveRPCKit] Failed to encode request for resend")
             return
         }
-        if let targetPeerId = request.targetPeerId {
-            sendExchangeDataWrapper.setData(requestData, to: targetPeerId)
+        if let peerID = mcPeerIDUUIDWrapper.standby.first(where: { $0.hash == request.peerId }) {
+            sendExchangeDataWrapper.setData(requestData, to: peerID.hash)
         } else {
             sendExchangeDataWrapper.setData(requestData)
         }

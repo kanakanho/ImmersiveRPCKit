@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MultipeerConnectivity
 import simd
 
 @available(visionOS 26.0, *)
@@ -13,11 +14,11 @@ import simd
 public class CoordinateTransforms {
     public struct CoordinateSession {
         /// 交換元の id
-        public var myPeerId: UUID
+        public var myPeerId: Int
         /// 交換元 id が初期化済みか
         public var isMyPeerInitialized: Bool
         /// 交換先の id
-        public var otherPeerId: UUID
+        public var otherPeerId: Int
         /// 交換先 id が初期化済みか
         public var isOtherPeerInitialized: Bool
         /// 座標変換行列のリスト
@@ -48,15 +49,15 @@ public class CoordinateTransforms {
         public var registrationQuality: RegistrationQuality?
 
         public var isHost: Bool {
-            myPeerId.uuidString > otherPeerId.uuidString
+            myPeerId > otherPeerId
         }
 
-        public var hostPeerId: UUID {
-            isHost ? myPeerId : otherPeerId
+        public var hostPeerId: Int {
+            max(myPeerId, otherPeerId)
         }
 
-        public var clientPeerId: UUID {
-            isHost ? otherPeerId : myPeerId
+        public var clientPeerId: Int {
+            min(myPeerId, otherPeerId)
         }
 
         public enum PreparationState: Codable, Sendable {
@@ -69,9 +70,9 @@ public class CoordinateTransforms {
         }
 
         public init(state: PreparationState = .initial) {
-            self.myPeerId = UUID()
+            self.myPeerId = 0
             self.isMyPeerInitialized = false
-            self.otherPeerId = UUID()
+            self.otherPeerId = 0
             self.isOtherPeerInitialized = false
             self.A = []
             self.B = []
@@ -85,7 +86,7 @@ public class CoordinateTransforms {
             self.registrationQuality = nil
         }
 
-        mutating func appendTransform(peerId: UUID, matrix: simd_float4x4) -> RPCResult {
+        mutating func appendTransform(peerId: Int, matrix: simd_float4x4) -> RPCResult {
             guard isMyPeerInitialized && isOtherPeerInitialized else {
                 return .failure(RPCError("setTransform: peerId が未初期化です"))
             }
@@ -97,7 +98,7 @@ public class CoordinateTransforms {
                 B.append(matrix)
                 matrixCount = B.count
             } else {
-                return .failure(RPCError("setTransform: 不明な peerId \(peerId.uuidString)"))
+                return .failure(RPCError("setTransform: 不明な peerId \(peerId)"))
             }
 
             return .success(())
@@ -106,14 +107,14 @@ public class CoordinateTransforms {
 
     public var session: CoordinateSession = .init()
     /// 計算が完了したアフィン行列
-    public var affineMatrixs: [UUID: simd_float4x4] = [:]
+    public var affineMatrixs: [Int: simd_float4x4] = [:]
 
     public init() {}
 
     public struct InitMyPeerParam: Codable, Sendable {
-        /// アクセス元の peerId
-        public let peerId: UUID
-        public init(peerId: UUID) { self.peerId = peerId }
+        /// アクセス元の peerIdHash
+        public let peerId: Int
+        public init(peerId: Int) { self.peerId = peerId }
     }
     ///  初期化
     ///  座標交換の工程の1つ目
@@ -128,9 +129,9 @@ public class CoordinateTransforms {
     }
 
     public struct InitOtherPeerParam: Codable, Sendable {
-        /// アクセス先の peerId
-        public let peerId: UUID
-        public init(peerId: UUID) { self.peerId = peerId }
+        /// アクセス先の peerIdHash
+        public let peerId: Int
+        public init(peerId: Int) { self.peerId = peerId }
     }
 
     /// 相手の PeerId を登録
@@ -166,8 +167,8 @@ public class CoordinateTransforms {
     }
 
     public struct SetTransformParam: Codable, Sendable {
-        /// リクエスト元の peerId
-        public let peerId: UUID
+        /// リクエスト元の peerIdHash
+        public let peerId: Int
         public let matrix: simd_float4x4
     }
 
@@ -246,7 +247,7 @@ public class CoordinateTransforms {
         String(format: "%.1f", meters * 1000)
     }
 
-    func getAffineMatrixAtoB(peerId: UUID) -> (simd_float4x4, Bool) {
+    func getAffineMatrixAtoB(peerId: Int) -> (simd_float4x4, Bool) {
         if session.affineMatrixAtoB == .init() {
             return (.init(), false)
         }

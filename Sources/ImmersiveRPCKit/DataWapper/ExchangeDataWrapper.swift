@@ -9,7 +9,7 @@ import Foundation
 
 public struct ExchangeData: Sendable {
     public var data: Data
-    public var targetPeerId: UUID?
+    public var mcPeerId: Int
 }
 
 /// 送受信データの AsyncStream ラッパー
@@ -27,10 +27,10 @@ public final class ExchangeDataWrapper: Sendable {
     }
 
     public func setData(_ data: Data) {
-        continuation.yield(ExchangeData(data: data, targetPeerId: nil))
+        continuation.yield(ExchangeData(data: data, mcPeerId: 0))
     }
 
-    public func setData(_ data: Data, to targetPeerId: UUID) {
-        continuation.yield(ExchangeData(data: data, targetPeerId: targetPeerId))
+    public func setData(_ data: Data, to mcPeerId: Int) {
+        continuation.yield(ExchangeData(data: data, mcPeerId: mcPeerId))
     }
 }

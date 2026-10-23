@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MultipeerConnectivity
 import simd
 
 @testable import ImmersiveRPCKit
@@ -184,13 +185,4 @@ func decodeSentSchema(from data: ExchangeData, using registry: MethodRegistry) t
     let decoder = JSONDecoder()
     decoder.userInfo[.methodRegistry] = registry
     return try decoder.decode(RequestSchema.self, from: data.data)
-}
-
-// MARK: - UUID
-
-extension UUID {
-    /// 数値から決まる UUID を作る。`n` の大小関係は `uuidString` の辞書順（`CoordinateSession.isHost` の判定）と一致する
-    static func test(_ n: Int) -> UUID {
-        UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", n))!
-    }
 }

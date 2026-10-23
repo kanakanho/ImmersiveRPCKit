@@ -50,11 +50,7 @@ public struct TransformationMatrixPreparationView: View {
             rpcModel.affineMatrixProvider = { [weak coordinateTransforms] peerId in
                 return coordinateTransforms?.affineMatrixs[peerId]
             }
-            _ = rpcModel.run(
-                localOnly: CoordinateTransformEntity.localRequest(
-                    .initMyPeer(.init(peerId: rpcModel.peerDirectory.localPeerId))
-                )
-            )
+            _ = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: rpcModel.mcPeerIDUUIDWrapper.mine.hash))))
         }
     }
 }
@@ -62,14 +58,14 @@ public struct TransformationMatrixPreparationView: View {
 #Preview {
     let send = ExchangeDataWrapper()
     let receive = ExchangeDataWrapper()
-    let peers = PeerDirectory()
+    let peers = MCPeerIDUUIDWrapper()
     let coordinateTransforms = CoordinateTransforms()
 
     TransformationMatrixPreparationView(
         rpcModel: RPCModel(
             sendExchangeDataWrapper: send,
             receiveExchangeDataWrapper: receive,
-            peerDirectory: peers,
+            mcPeerIDUUIDWrapper: peers,
             entities: [RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)]
         ),
         coordinateTransforms: coordinateTransforms

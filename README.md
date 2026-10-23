@@ -1,6 +1,6 @@
 # ImmersiveRPCKit
 
-Network.framework + Bonjour を使って visionOS アプリ間で型安全に RPC (Remote Procedure Call) を行うための Swift パッケージです。
+MultipeerConnectivity を使って visionOS アプリ間で型安全に RPC (Remote Procedure Call) を行うための Swift パッケージです。
 
 - **Entity を定義するだけ** で型安全な RPC が利用できます
 - `RPCModel` 本体は **変更不要** — Entity の追加は `init(entities:)` に渡すだけ
@@ -98,7 +98,7 @@ struct ChatEntity: RPCEntity {
 
 ### 2. Info.plist に権限を追加する
 
-Network.framework の Bonjour 広告にはローカルネットワークと Bonjour サービスの権限が必要です。
+MultipeerConnectivity はローカルネットワークと Bonjour サービスの権限が必要です。
 `Info.plist`（または Xcode の Target → Info タブ）に以下を追加してください。
 
 | Key                              | 値                                                            |
@@ -107,8 +107,8 @@ Network.framework の Bonjour 広告にはローカルネットワークと Bonj
 | `NSBonjourServices`              | `_<serviceType>._tcp`, `_<serviceType>._udp`                  |
 
 > [!IMPORTANT] **`serviceType` はアプリごとに固有の識別子を使用してください。**  
-> `NSBonjourServices` に登録する値は `_<serviceType>._tcp` / `_<serviceType>._udp` の形式で、`RPCNetworkManager` の `serviceType` 引数と必ず一致させてください。  
-> `serviceType` は **1〜15 文字の ASCII 英数字またはハイフン** で構成する必要があります（Bonjour サービス種別の制約）。  
+> `NSBonjourServices` に登録する値は `_<serviceType>._tcp` / `_<serviceType>._udp` の形式で、`PeerManager` の `serviceType` 引数と必ず一致させてください。  
+> `serviceType` は **1〜15 文字の ASCII 英数字またはハイフン** で構成する必要があります（MultipeerConnectivity の制約）。  
 > デフォルト値は `"ImmersiveRPCKit"` ですが、複数のアプリが同じ `serviceType` を使うと意図しない Peer と接続してしまうため、本番アプリでは固有の値に変更してください。
 
 ```xml
@@ -133,8 +133,11 @@ struct MyApp: App {
     // 通信の送受信バッファ
     private let sendWrapper    = ExchangeDataWrapper()
     private let receiveWrapper = ExchangeDataWrapper()
-    // Network.framework セッション管理
-    private let networkManager: RPCNetworkManager
+    // Peer ID 管理
+    private let peerWrapper    = MCPeerIDUUIDWrapper()
+
+    // MultipeerConnectivity セッション管理
+    private let peerManager: PeerManager
 
     // Entity ハンドラ（ビジネスロジック）
     private let chatHandler = ChatHandler()
@@ -143,16 +146,16 @@ struct MyApp: App {
     private let rpcModel: RPCModel
 
     init() {
-        networkManager = RPCNetworkManager(
+        peerManager = PeerManager(
             sendExchangeDataWrapper: sendWrapper,
             receiveExchangeDataWrapper: receiveWrapper,
+            mcPeerIDUUIDWrapper: peerWrapper,
             serviceType: "MyApp"  // Info.plist の NSBonjourServices に登録した値と一致させる
         )
-
         rpcModel = RPCModel(
             sendExchangeDataWrapper: sendWrapper,
             receiveExchangeDataWrapper: receiveWrapper,
-            peerDirectory: networkManager.peerDirectory,
+            mcPeerIDUUIDWrapper: peerWrapper,
             entities: [
                 RPCEntityRegistration<ChatEntity>(handler: chatHandler)
             ]
@@ -173,24 +176,25 @@ struct MyApp: App {
 }
 ```
 
-### 4. RPCNetworkManager を起動・停止する
+### 4. PeerManager を起動・停止する
 
-`RPCNetworkManager.start()` を呼ぶと Advertise と Browse が始まり、近くの Peer と自動接続します。
+`PeerManager.start()` を呼ぶと Advertise と Browse が始まり、近くの Peer と自動接続します。
 アプリがバックグラウンドに移行する際は `stop()` で停止してください。
 
 ```swift
-struct MyAppImmersiveView: View {
+struct ContentView: View {
     var body: some View {
         // ...
-        .onAppear   { try? networkManager.start() }
-        .onDisappear { networkManager.stop() }
+        .onAppear   { peerManager.start() }
+        .onDisappear { peerManager.stop() }
     }
 }
 ```
 
-> [!TIP] **Network.framework を使わない場合**  
-> `RPCNetworkManager` の代わりに、`sendWrapper` へのデータ書き込みと `receiveWrapper` からの読み取りを同じインターフェイスで実装すれば、任意のトランスポート層へ差し替え可能です。  
-> WebSocket や MultipeerConnectivity など、独自通信にも対応できます。
+> [!TIP] **MultipeerConnectivity を使わない場合**  
+> `PeerManager` は `sendWrapper`・`receiveWrapper`・`peerWrapper` の 3 つのオブジェクトを介して `RPCModel` と通信します。  
+> これらに対応した独自の双方向通信システムを実装し、同じインターフェイスで `sendWrapper` へのデータ書き込みと `receiveWrapper` からのデータ読み取りを行えば、`PeerManager` の置き換えが可能です。  
+> WebSocket や Network.framework など任意のトランスポート層に差し替え可能です。
 
 ---
 
@@ -224,7 +228,7 @@ struct MyApp: App {
     rpcModel = RPCModel(
         sendExchangeDataWrapper: sendWrapper,
         receiveExchangeDataWrapper: receiveWrapper,
-        peerDirectory: peerDirectory,
+        mcPeerIDUUIDWrapper: peerWrapper,
         entities: [
             RPCEntityRegistration<ChatEntity>(handler:  chatHandler),
 +           RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)
@@ -510,9 +514,9 @@ enum UnicastMethod: RPCTransformableUnicastMethod {
 
 | 値              | 送信先                                                     |
 | --------------- | ---------------------------------------------------------- |
-| `.all`          | `peerDirectory.connectedPeerIds` の全 Peer へそれぞれ unicast |
-| `.peer(UUID)`   | 特定の 1 Peer（`transforming` での絞り込み等に使用）       |
-| `.peers([UUID])` | 複数の Peer それぞれへ unicast                             |
+| `.all`          | `mcPeerIDUUIDWrapper.standby` の全 Peer へそれぞれ unicast |
+| `.peer(Int)`    | 特定の 1 Peer（`transforming` での絞り込み等に使用）       |
+| `.peers([Int])` | 複数の Peer それぞれへ unicast                             |
 
 ---
 
@@ -571,7 +575,7 @@ var allowRetry: Bool {
   ▼
 RPCModel
   ├─ ローカル実行:  MethodRegistry → handler.execute(on:)
-    └─ ネットワーク: JSON エンコード → ExchangeDataWrapper → Network.framework
+  └─ ネットワーク: JSON エンコード → ExchangeDataWrapper → MultipeerConnectivity
                                                               │
                                                               ▼
                                                          受信側 RPCModel

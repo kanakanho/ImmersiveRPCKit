@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import MultipeerConnectivity
 import Testing
 import simd
 
@@ -26,15 +27,15 @@ extension ImmersiveRPCKitAllTests {
         let receiveWrapper: ExchangeDataWrapper
         let mockHandler: MockHandler
         let model: RPCModel
-        let remotePeer: UUID
+        let remotePeer: MCPeerID
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = PeerDirectory()
+            let peers = MCPeerIDUUIDWrapper()
             let handler = MockHandler()
-            let rp = UUID()
-            peers.setConnectedPeerIds([rp])
+            let rp = MCPeerID(displayName: "remote")
+            peers.standby = [rp]
 
             sendWrapper = send
             receiveWrapper = receive
@@ -43,7 +44,7 @@ extension ImmersiveRPCKitAllTests {
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                peerDirectory: peers,
+                mcPeerIDUUIDWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
@@ -55,7 +56,7 @@ extension ImmersiveRPCKitAllTests {
                 entityKey: MockEntity.codingKey,
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "from-remote"))
             )
-            let schema = RequestSchema(peerId: remotePeer, method: method)
+            let schema = RequestSchema(peerId: remotePeer.hash, method: method)
 
             let result = model.receiveRequest(schema)
             #expect(result.success)
@@ -67,7 +68,7 @@ extension ImmersiveRPCKitAllTests {
             let sent = try #require(await nextValue(from: sendWrapper))
             #expect(!sent.data.isEmpty)
             // ACK は送信元 Peer ID へ unicast
-            #expect(sent.targetPeerId == remotePeer)
+            #expect(sent.mcPeerId == remotePeer.hash)
 
             // ACK の entityCodingKey が "ack" であることを確認
             let decoded = try decodeSentSchema(from: sent, using: model.methodRegistry)
@@ -79,13 +80,13 @@ extension ImmersiveRPCKitAllTests {
                 entityKey: MockEntity.codingKey,
                 unicastMethod: MockEntity.UnicastMethod.setValue(.init(value: 55))
             )
-            let schema = RequestSchema(peerId: remotePeer, method: method)
+            let schema = RequestSchema(peerId: remotePeer.hash, method: method)
 
             let result = model.receiveRequest(schema)
             #expect(result.success)
             #expect(mockHandler.unicastValues.contains(55))
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.targetPeerId == remotePeer)
+            #expect(sent.mcPeerId == remotePeer.hash)
         }
 
         @Test func ackRequestIdMatchesSchemaId() async throws {
@@ -101,7 +102,7 @@ extension ImmersiveRPCKitAllTests {
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "ack-id-test"))
             )
             let requestId = UUID()
-            let schema = RequestSchema(id: requestId, peerId: remotePeer, method: method)
+            let schema = RequestSchema(id: requestId, peerId: remotePeer.hash, method: method)
 
             _ = model.receiveRequest(schema)
 
@@ -120,14 +121,14 @@ extension ImmersiveRPCKitAllTests {
                 broadcastMethod: MockEntity.BroadcastMethod.alwaysFail(
                     .init(reason: "intentional failure"))
             )
-            let schema = RequestSchema(peerId: remotePeer, method: method)
+            let schema = RequestSchema(peerId: remotePeer.hash, method: method)
 
             let result = model.receiveRequest(schema)
             #expect(!result.success)
 
             let sent = try #require(await nextValue(from: sendWrapper))
             #expect(!sent.data.isEmpty)
-            #expect(sent.targetPeerId == remotePeer)
+            #expect(sent.mcPeerId == remotePeer.hash)
 
             // Error entity が送信されている
             let decoded = try decodeSentSchema(from: sent, using: model.methodRegistry)
@@ -147,7 +148,7 @@ extension ImmersiveRPCKitAllTests {
                 broadcastMethod: MockEntity.BroadcastMethod.alwaysFail(
                     .init(reason: "propagated-error"))
             )
-            let schema = RequestSchema(peerId: remotePeer, method: method)
+            let schema = RequestSchema(peerId: remotePeer.hash, method: method)
             _ = model.receiveRequest(schema)
 
             // 送信された Error を自分が受信した想定でデコード・実行
@@ -164,7 +165,7 @@ extension ImmersiveRPCKitAllTests {
                 entityKey: AcknowledgmentEntity.codingKey,
                 unicastMethod: AcknowledgmentEntity.UnicastMethod.ack(.init(requestId: UUID()))
             )
-            let schema = RequestSchema(peerId: remotePeer, method: ackMethod)
+            let schema = RequestSchema(peerId: remotePeer.hash, method: ackMethod)
 
             let result = model.receiveRequest(schema)
             #expect(result.success)
@@ -179,7 +180,7 @@ extension ImmersiveRPCKitAllTests {
                 unicastMethod: ErrorEntitiy.UnicastMethod.error(
                     .init(errorMessage: "internal error"))
             )
-            let schema = RequestSchema(peerId: remotePeer, method: errorMethod)
+            let schema = RequestSchema(peerId: remotePeer.hash, method: errorMethod)
 
             let result = model.receiveRequest(schema)
             #expect(!result.success)
@@ -197,7 +198,7 @@ extension ImmersiveRPCKitAllTests {
             let matrix = simd_float4x4(pos: .init(1, 2, 3))
 
             // ①送信側: remoteOnly で SpatialEntity を送信
-            let req = SpatialEntity.request(.move(.init(matrix: matrix)), to: remotePeer)
+            let req = SpatialEntity.request(.move(.init(matrix: matrix)), to: remotePeer.hash)
             model.send(req)
 
             // ②受信側: 送信されたデータを RequestSchema にデコードして受信処理
@@ -213,9 +214,8 @@ extension ImmersiveRPCKitAllTests {
         // MARK: 複数スタンバイ Peer への syncAll フロー
 
         @Test func syncAllToMultiplePeers_allReceiveAndExecute() throws {
-            let peer2 = UUID()
-            let updatedPeers = model.peerDirectory.connectedPeerIds + [peer2]
-            model.peerDirectory.setConnectedPeerIds(updatedPeers)
+            let peer2 = MCPeerID(displayName: "peer-2")
+            model.mcPeerIDUUIDWrapper.standby.append(peer2)
 
             let req = MockEntity.request(.ping(.init(message: "sync-multi")))
             let result = model.run(syncAll: req)  // RPCBroadcastRequest → RPCResult

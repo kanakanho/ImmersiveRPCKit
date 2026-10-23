@@ -228,14 +228,14 @@ private func apply(_ m: simd_float4x4, to p: SIMD3<Float>) -> SIMD3<Float> {
         bPoints: [SIMD3<Double>]? = nil
     ) -> CoordinateTransforms {
         let transforms = CoordinateTransforms()
-        _ = transforms.initMyPeer(param: .init(peerId: .test(100)))
-        _ = transforms.initOtherPeer(param: .init(peerId: .test(200)))
+        _ = transforms.initMyPeer(param: .init(peerId: 100))
+        _ = transforms.initOtherPeer(param: .init(peerId: 200))
         let b = bPoints ?? guidePoints.map(applyTrueTransform)
         for p in guidePoints {
-            _ = transforms.setTransform(param: .init(peerId: .test(200), matrix: simd_float4x4(pos: SIMD3<Float>(p))))
+            _ = transforms.setTransform(param: .init(peerId: 200, matrix: simd_float4x4(pos: SIMD3<Float>(p))))
         }
         for p in b {
-            _ = transforms.setTransform(param: .init(peerId: .test(100), matrix: simd_float4x4(pos: SIMD3<Float>(p))))
+            _ = transforms.setTransform(param: .init(peerId: 100, matrix: simd_float4x4(pos: SIMD3<Float>(p))))
         }
         return transforms
     }
@@ -309,10 +309,10 @@ private func apply(_ m: simd_float4x4, to p: SIMD3<Float>) -> SIMD3<Float> {
 
     @Test func nextFingerTipPositionFollowsGuideOffsets() throws {
         let transforms = CoordinateTransforms()
-        _ = transforms.initMyPeer(param: .init(peerId: .test(200)))
-        _ = transforms.initOtherPeer(param: .init(peerId: .test(100)))
+        _ = transforms.initMyPeer(param: .init(peerId: 200))
+        _ = transforms.initOtherPeer(param: .init(peerId: 100))
         let first = SIMD3<Float>(0.1, 1.2, -0.5)
-        _ = transforms.setTransform(param: .init(peerId: .test(200), matrix: simd_float4x4(pos: first)))
+        _ = transforms.setTransform(param: .init(peerId: 200, matrix: simd_float4x4(pos: first)))
 
         for (index, offset) in CoordinateTransforms.guideOffsets.enumerated() {
             transforms.session.matrixCount = index + 1

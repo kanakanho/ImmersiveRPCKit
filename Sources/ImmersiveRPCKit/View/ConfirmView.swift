@@ -77,14 +77,14 @@ struct ConfirmView: View {
 #Preview {
     let send = ExchangeDataWrapper()
     let receive = ExchangeDataWrapper()
-    let peers = PeerDirectory()
+    let peers = MCPeerIDUUIDWrapper()
     let coordinateTransforms = CoordinateTransforms()
 
     ConfirmView(
         rpcModel: RPCModel(
             sendExchangeDataWrapper: send,
             receiveExchangeDataWrapper: receive,
-            peerDirectory: peers,
+            mcPeerIDUUIDWrapper: peers,
             entities: [RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)]
         ),
         coordinateTransforms: coordinateTransforms

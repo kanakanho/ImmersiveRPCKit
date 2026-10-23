@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import MultipeerConnectivity
 import Testing
 import simd
 
@@ -222,7 +223,7 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: MockEntity.codingKey,
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "round-trip"))
             )
-            let schema = RequestSchema(peerId: .test(0), method: original)
+            let schema = RequestSchema(peerId: 0, method: original)
             let data = try JSONEncoder().encode(schema)
             let decoder = JSONDecoder()
             decoder.userInfo[.methodRegistry] = registry
@@ -237,7 +238,7 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: "neverRegistered",
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "x"))
             )
-            let schema = RequestSchema(peerId: .test(0), method: original)
+            let schema = RequestSchema(peerId: 0, method: original)
             let data = try JSONEncoder().encode(schema)
             let decoder = JSONDecoder()
             decoder.userInfo[.methodRegistry] = MethodRegistry()  // 空のレジストリ
@@ -259,9 +260,9 @@ struct ImmersiveRPCKitAllTests {
         }
 
         @Test func unicastRequestHasTargetPeerId() {
-            let req = MockEntity.request(.setValue(.init(value: 5)), to: .test(42))
+            let req = MockEntity.request(.setValue(.init(value: 5)), to: 42)
             #expect(req.entityCodingKey == MockEntity.codingKey)
-            #expect(req.targetPeerId == .test(42))
+            #expect(req.targetPeerId == 42)
         }
 
         @Test func alwaysFailBroadcastAllowRetryIsFalse() {
@@ -285,7 +286,7 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: AcknowledgmentEntity.codingKey,
                 unicastMethod: AcknowledgmentEntity.UnicastMethod.ack(.init(requestId: targetId))
             )
-            let schema = RequestSchema(peerId: .test(0), method: method)
+            let schema = RequestSchema(peerId: 0, method: method)
             let data = try JSONEncoder().encode(schema)
             let decoder = JSONDecoder()
             decoder.userInfo[.methodRegistry] = registry
@@ -343,7 +344,7 @@ struct ImmersiveRPCKitAllTests {
                 unicastMethod: ErrorEntitiy.UnicastMethod.error(
                     .init(errorMessage: "round-trip error"))
             )
-            let schema = RequestSchema(peerId: .test(99), method: method)
+            let schema = RequestSchema(peerId: 99, method: method)
             let data = try JSONEncoder().encode(schema)
             let decoder = JSONDecoder()
             decoder.userInfo[.methodRegistry] = registry
@@ -374,11 +375,11 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: MockEntity.codingKey,
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "bcast-rt"))
             )
-            let schema = RequestSchema(id: UUID(), peerId: .test(1), method: method)
+            let schema = RequestSchema(id: UUID(), peerId: 1, method: method)
             let data = try JSONEncoder().encode(schema)
             let decoded = try decoder.decode(RequestSchema.self, from: data)
 
-            #expect(decoded.peerId == .test(1))
+            #expect(decoded.peerId == 1)
             #expect(decoded.method.entityCodingKey == MockEntity.codingKey)
         }
 
@@ -387,11 +388,11 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: MockEntity.codingKey,
                 unicastMethod: MockEntity.UnicastMethod.setValue(.init(value: 77))
             )
-            let schema = RequestSchema(id: UUID(), peerId: .test(2), method: method)
+            let schema = RequestSchema(id: UUID(), peerId: 2, method: method)
             let data = try JSONEncoder().encode(schema)
             let decoded = try decoder.decode(RequestSchema.self, from: data)
 
-            #expect(decoded.peerId == .test(2))
+            #expect(decoded.peerId == 2)
             #expect(decoded.method.entityCodingKey == MockEntity.codingKey)
         }
 
@@ -401,7 +402,7 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: MockEntity.codingKey,
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "id-test"))
             )
-            let schema = RequestSchema(id: id, peerId: .test(0), method: method)
+            let schema = RequestSchema(id: id, peerId: 0, method: method)
             let data = try JSONEncoder().encode(schema)
             let decoded = try decoder.decode(RequestSchema.self, from: data)
             #expect(decoded.id == id)
@@ -413,10 +414,10 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: SpatialEntity.codingKey,
                 unicastMethod: SpatialEntity.UnicastMethod.move(.init(matrix: matrix))
             )
-            let schema = RequestSchema(id: UUID(), peerId: .test(5), method: method)
+            let schema = RequestSchema(id: UUID(), peerId: 5, method: method)
             let data = try JSONEncoder().encode(schema)
             let decoded = try decoder.decode(RequestSchema.self, from: data)
-            #expect(decoded.peerId == .test(5))
+            #expect(decoded.peerId == 5)
             #expect(decoded.method.entityCodingKey == SpatialEntity.codingKey)
         }
 
@@ -425,7 +426,7 @@ struct ImmersiveRPCKitAllTests {
                 entityKey: "ghost_entity",
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "x"))
             )
-            let schema = RequestSchema(id: UUID(), peerId: .test(0), method: method)
+            let schema = RequestSchema(id: UUID(), peerId: 0, method: method)
             let data = try JSONEncoder().encode(schema)
             #expect(throws: (any Error).self) {
                 _ = try decoder.decode(RequestSchema.self, from: data)
@@ -462,32 +463,31 @@ struct ImmersiveRPCKitAllTests {
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = PeerDirectory()
+            let peers = MCPeerIDUUIDWrapper()
             let handler = MockHandler()
             sendWrapper = send
             mockHandler = handler
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                peerDirectory: peers,
+                mcPeerIDUUIDWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
 
-        @Test func broadcastSendHasNilTargetPeerId() async throws {
+        @Test func broadcastSendSetsMcPeerIdToZero() async throws {
             let req = MockEntity.request(.ping(.init(message: "bcast")))
             model.send(req)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.targetPeerId == nil)
+            #expect(sent.mcPeerId == 0)
             #expect(!sent.data.isEmpty)
         }
 
-        @Test func unicastSendSetsTargetPeerId() async throws {
-            let targetPeerId = UUID()
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: targetPeerId)
+        @Test func unicastSendSetsMcPeerIdToTarget() async throws {
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: 777)
             model.send(req)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.targetPeerId == targetPeerId)
+            #expect(sent.mcPeerId == 777)
             #expect(!sent.data.isEmpty)
         }
 
@@ -516,14 +516,14 @@ struct ImmersiveRPCKitAllTests {
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = PeerDirectory()
+            let peers = MCPeerIDUUIDWrapper()
             let handler = MockHandler()
             sendWrapper = send
             mockHandler = handler
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                peerDirectory: peers,
+                mcPeerIDUUIDWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
@@ -563,17 +563,17 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let mockHandler: MockHandler
         let model: RPCModel
-        let peer1: UUID
-        let peer2: UUID
+        let peer1: MCPeerID
+        let peer2: MCPeerID
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = PeerDirectory()
+            let peers = MCPeerIDUUIDWrapper()
             let handler = MockHandler()
-            let p1 = UUID()
-            let p2 = UUID()
-            peers.setConnectedPeerIds([p1, p2])
+            let p1 = MCPeerID(displayName: "peer-A")
+            let p2 = MCPeerID(displayName: "peer-B")
+            peers.standby = [p1, p2]
             sendWrapper = send
             mockHandler = handler
             peer1 = p1
@@ -581,36 +581,36 @@ struct ImmersiveRPCKitAllTests {
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                peerDirectory: peers,
+                mcPeerIDUUIDWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
 
         @Test func remoteOnlyDoesNotExecuteLocalHandler() {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
             model.run(remoteOnly: req)
             #expect(mockHandler.unicastValues.isEmpty)
         }
 
         @Test func remoteOnlyInheritedUsesRequestTargetPeerId() async throws {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
             model.run(remoteOnly: req)  // .inherited
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.targetPeerId == peer1)
+            #expect(sent.mcPeerId == peer1.hash)
             #expect(!sent.data.isEmpty)
         }
 
         @Test func remoteOnlyPeerSendsToSpecificPeer() async throws {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
             let result = model.run(remoteOnly: req)
             #expect(result.success)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.targetPeerId == peer1)
+            #expect(sent.mcPeerId == peer1.hash)
         }
 
         @Test func remoteOnlyPeersSendsToEachPeer() {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1)
-            let results = model.run(remoteOnly: req, toEach: .peers([peer1, peer2]))
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: 0)
+            let results = model.run(remoteOnly: req, toEach: .peers([peer1.hash, peer2.hash]))
             #expect(results.count == 2)
             #expect(results.allSatisfy { $0.success })
         }
@@ -622,22 +622,22 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let mockHandler: MockHandler
         let model: RPCModel
-        let peer1: UUID
+        let peer1: MCPeerID
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = PeerDirectory()
+            let peers = MCPeerIDUUIDWrapper()
             let handler = MockHandler()
-            let p1 = UUID()
-            peers.setConnectedPeerIds([p1])
+            let p1 = MCPeerID(displayName: "sync-peer")
+            peers.standby = [p1]
             sendWrapper = send
             mockHandler = handler
             peer1 = p1
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                peerDirectory: peers,
+                mcPeerIDUUIDWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
@@ -660,12 +660,12 @@ struct ImmersiveRPCKitAllTests {
         }
 
         @Test func syncToPeer() async throws {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
             let result = model.run(sync: req)
             #expect(mockHandler.unicastValues == [1])
             #expect(result.success)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.targetPeerId == peer1)
+            #expect(sent.mcPeerId == peer1.hash)
         }
     }
 
@@ -675,58 +675,57 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let mockHandler: MockHandler
         let model: RPCModel
-        let peer1: UUID
+        let peer1: MCPeerID
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = PeerDirectory()
+            let peers = MCPeerIDUUIDWrapper()
             let handler = MockHandler()
-            let p1 = UUID()
-            peers.setConnectedPeerIds([p1])
+            let p1 = MCPeerID(displayName: "trans-peer")
+            peers.standby = [p1]
             sendWrapper = send
             mockHandler = handler
             peer1 = p1
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                peerDirectory: peers,
+                mcPeerIDUUIDWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
 
         @Test func transformingClosureExecutesLocalForMine() {
-            let myPeerId = model.peerDirectory.localPeerId
-            let myValue = myPeerId.uuidString.hashValue
+            let myHash = model.mcPeerIDUUIDWrapper.mine.hash
             model.run(transforming: .all) { peerId in
-                MockEntity.request(.setValue(.init(value: peerId.uuidString.hashValue)), to: peerId)
+                MockEntity.request(.setValue(.init(value: peerId)), to: peerId)
             }
-            #expect(mockHandler.unicastValues.contains(myValue))
+            #expect(mockHandler.unicastValues.contains(myHash))
         }
 
         @Test func transformingClosureSendsToStandbyPeer() async throws {
-            model.run(transforming: .all) { (peerId: UUID) -> RPCUnicastRequest? in
-                MockEntity.request(.setValue(.init(value: peerId.uuidString.hashValue)), to: peerId)
+            model.run(transforming: .all) { (peerId: Int) -> RPCUnicastRequest? in
+                MockEntity.request(.setValue(.init(value: peerId)), to: peerId)
             }
             let sent = try #require(await nextValue(from: sendWrapper))
             #expect(!sent.data.isEmpty)
-            #expect(sent.targetPeerId == peer1)
+            #expect(sent.mcPeerId == peer1.hash)
         }
 
         @Test func transformingClosureNilSkipsPeer() async {
-            let results = model.run(transforming: .peer(peer1)) { _ in nil }
+            let results = model.run(transforming: .peer(peer1.hash)) { _ in nil }
             #expect(results.isEmpty)
             let sent = await nextValue(from: sendWrapper)
             #expect(sent == nil)
         }
 
         @Test func transformingClosureLocalFailureStopsEarly() {
-            let myPeerId = model.peerDirectory.localPeerId
+            let myHash = model.mcPeerIDUUIDWrapper.mine.hash
             let results = model.run(transforming: .all) { peerId in
-                if peerId == myPeerId {
+                if peerId == myHash {
                     return MockEntity.request(.alwaysFail(.init(reason: "stop")), to: peerId)
                 }
-                return MockEntity.request(.setValue(.init(value: peerId.uuidString.hashValue)), to: peerId)
+                return MockEntity.request(.setValue(.init(value: peerId)), to: peerId)
             }
             // ローカル失敗 -> peers への送信もスキップ
             #expect(results.count == 1)
@@ -740,22 +739,22 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let spatialHandler: SpatialHandler
         let model: RPCModel
-        let peer1: UUID
+        let peer1: MCPeerID
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = PeerDirectory()
+            let peers = MCPeerIDUUIDWrapper()
             let handler = SpatialHandler()
-            let p1 = UUID()
-            peers.setConnectedPeerIds([p1])
+            let p1 = MCPeerID(displayName: "spatial-peer")
+            peers.standby = [p1]
             sendWrapper = send
             spatialHandler = handler
             peer1 = p1
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                peerDirectory: peers,
+                mcPeerIDUUIDWrapper: peers,
                 entities: [RPCEntityRegistration<SpatialEntity>(handler: handler)]
             )
         }
@@ -843,7 +842,7 @@ struct ImmersiveRPCKitAllTests {
             let transforms = CoordinateTransforms()
 
             let result = transforms.setTransform(
-                param: .init(peerId: .test(1), matrix: .identity)
+                param: .init(peerId: 1, matrix: .identity)
             )
 
             #expect(!result.success)
@@ -853,13 +852,13 @@ struct ImmersiveRPCKitAllTests {
         @Test func initPeerStateIsStoredInSession() {
             let transforms = CoordinateTransforms()
 
-            let initMine = transforms.initMyPeer(param: .init(peerId: .test(100)))
-            let initOther = transforms.initOtherPeer(param: .init(peerId: .test(200)))
+            let initMine = transforms.initMyPeer(param: .init(peerId: 100))
+            let initOther = transforms.initOtherPeer(param: .init(peerId: 200))
 
             #expect(initMine.success)
             #expect(initOther.success)
-            #expect(transforms.session.myPeerId == .test(100))
-            #expect(transforms.session.otherPeerId == .test(200))
+            #expect(transforms.session.myPeerId == 100)
+            #expect(transforms.session.otherPeerId == 200)
             #expect(transforms.session.isMyPeerInitialized)
             #expect(transforms.session.isOtherPeerInitialized)
         }
@@ -878,14 +877,14 @@ struct ImmersiveRPCKitAllTests {
 
         @Test func setTransformAppendsToABasedOnHostAndClientPeer() {
             let transforms = CoordinateTransforms()
-            _ = transforms.initMyPeer(param: .init(peerId: .test(100)))
-            _ = transforms.initOtherPeer(param: .init(peerId: .test(200)))
+            _ = transforms.initMyPeer(param: .init(peerId: 100))
+            _ = transforms.initOtherPeer(param: .init(peerId: 200))
 
             let hostMatrix = simd_float4x4(pos: .init(1, 0, 0))
             let clientMatrix = simd_float4x4(pos: .init(0, 1, 0))
 
-            let hostResult = transforms.setTransform(param: .init(peerId: .test(200), matrix: hostMatrix))
-            let clientResult = transforms.setTransform(param: .init(peerId: .test(100), matrix: clientMatrix))
+            let hostResult = transforms.setTransform(param: .init(peerId: 200, matrix: hostMatrix))
+            let clientResult = transforms.setTransform(param: .init(peerId: 100, matrix: clientMatrix))
 
             #expect(hostResult.success)
             #expect(clientResult.success)
@@ -897,13 +896,13 @@ struct ImmersiveRPCKitAllTests {
 
         @Test func matrixCountReachesLimitThenStateBecomesConfirm() {
             let transforms = CoordinateTransforms()
-            _ = transforms.initMyPeer(param: .init(peerId: .test(100)))
-            _ = transforms.initOtherPeer(param: .init(peerId: .test(200)))
+            _ = transforms.initMyPeer(param: .init(peerId: 100))
+            _ = transforms.initOtherPeer(param: .init(peerId: 200))
 
             let limit = transforms.session.matrixCountLimit
             for i in 0..<limit {
                 let matrix = simd_float4x4(pos: .init(Float(i), 0, 0))
-                let result = transforms.setTransform(param: .init(peerId: .test(200), matrix: matrix))
+                let result = transforms.setTransform(param: .init(peerId: 200, matrix: matrix))
                 #expect(result.success)
                 #expect(transforms.session.state != .confirm || i == limit - 1)
             }
@@ -914,10 +913,10 @@ struct ImmersiveRPCKitAllTests {
 
         @Test func resetPeerClearsSessionButKeepsPersistentAffineMaps() {
             let transforms = CoordinateTransforms()
-            transforms.affineMatrixs[.test(99)] = .identity
+            transforms.affineMatrixs[99] = .identity
 
-            _ = transforms.initMyPeer(param: .init(peerId: .test(100)))
-            _ = transforms.initOtherPeer(param: .init(peerId: .test(200)))
+            _ = transforms.initMyPeer(param: .init(peerId: 100))
+            _ = transforms.initOtherPeer(param: .init(peerId: 200))
             _ = transforms.setState(param: .init(state: .prepared))
             let resetResult = transforms.resetPeer()
 
@@ -925,13 +924,13 @@ struct ImmersiveRPCKitAllTests {
             #expect(transforms.session.state == .initial)
             #expect(!transforms.session.isMyPeerInitialized)
             #expect(!transforms.session.isOtherPeerInitialized)
-            #expect(transforms.affineMatrixs[.test(99)] != nil)
+            #expect(transforms.affineMatrixs[99] != nil)
         }
 
         @Test func setAffineMatrixUsesHostDirection() {
             let transforms = CoordinateTransforms()
-            transforms.session.myPeerId = .test(300)
-            transforms.session.otherPeerId = .test(200)
+            transforms.session.myPeerId = 300
+            transforms.session.otherPeerId = 200
             transforms.session.isMyPeerInitialized = true
             transforms.session.isOtherPeerInitialized = true
             transforms.session.affineMatrixAtoB = simd_float4x4(pos: .init(1, 2, 3))
@@ -939,13 +938,13 @@ struct ImmersiveRPCKitAllTests {
             let result = transforms.setAffineMatrix()
 
             #expect(result.success)
-            #expect(transforms.affineMatrixs[.test(200)]?.floatList == transforms.session.affineMatrixAtoB.floatList)
+            #expect(transforms.affineMatrixs[200]?.floatList == transforms.session.affineMatrixAtoB.floatList)
         }
 
         @Test func setAffineMatrixUsesClientDirection() {
             let transforms = CoordinateTransforms()
-            transforms.session.myPeerId = .test(100)
-            transforms.session.otherPeerId = .test(200)
+            transforms.session.myPeerId = 100
+            transforms.session.otherPeerId = 200
             transforms.session.isMyPeerInitialized = true
             transforms.session.isOtherPeerInitialized = true
             transforms.session.affineMatrixBtoA = simd_float4x4(pos: .init(4, 5, 6))
@@ -953,7 +952,7 @@ struct ImmersiveRPCKitAllTests {
             let result = transforms.setAffineMatrix()
 
             #expect(result.success)
-            #expect(transforms.affineMatrixs[.test(200)]?.floatList == transforms.session.affineMatrixBtoA.floatList)
+            #expect(transforms.affineMatrixs[200]?.floatList == transforms.session.affineMatrixBtoA.floatList)
         }
     }
 

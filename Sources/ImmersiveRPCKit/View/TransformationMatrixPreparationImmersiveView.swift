@@ -64,14 +64,14 @@ struct TransformationMatrixPreparationImmersiveView: View {
                         sync: CoordinateTransformEntity.request(
                             .setTransform(
                                 .init(
-                                    peerId: rpcModel.peerDirectory.localPeerId,
+                                    peerId: rpcModel.mcPeerIDUUIDWrapper.mine.hash,
                                     matrix: latestRightIndexFingerCoordinates
                                 )
                             ),
                             to: coordinateTransforms.session.otherPeerId
                         )
                     )
-                    print("座標変換行列を送信: peerId=\(rpcModel.peerDirectory.localPeerId.uuidString), matrix=\(latestRightIndexFingerCoordinates)")
+                    print("座標変換行列を送信: peerId=\(rpcModel.mcPeerIDUUIDWrapper.mine.hash), matrix=\(latestRightIndexFingerCoordinates)")
                     if case .failure(let e) = setTransformRPCResult {
                         print("Failed to set transform: \(e)")
                     }
@@ -155,14 +155,14 @@ struct TransformationMatrixPreparationImmersiveView: View {
 #Preview {
     let send = ExchangeDataWrapper()
     let receive = ExchangeDataWrapper()
-    let peers = PeerDirectory()
+    let peers = MCPeerIDUUIDWrapper()
     let coordinateTransforms = CoordinateTransforms()
 
     TransformationMatrixPreparationImmersiveView(
         rpcModel: RPCModel(
             sendExchangeDataWrapper: send,
             receiveExchangeDataWrapper: receive,
-            peerDirectory: peers,
+            mcPeerIDUUIDWrapper: peers,
             entities: [
                 RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)
             ]

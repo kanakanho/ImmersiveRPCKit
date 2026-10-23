@@ -181,7 +181,7 @@ public struct RPCUnicastRequest {
     /// 型消去済みメソッド（エンコード・実行用）
     let method: AnyRPCMethod
     /// 送信先 Peer ID
-    let targetPeerId: UUID
+    let targetPeerId: Int
     /// 失敗時に再送するかどうか
     let allowRetry: Bool
 }
@@ -228,7 +228,7 @@ extension RPCEntity {
     /// ```swift
     /// rpcModel.run(remoteOnly: ChatEntity.request(.directMessage(.init(text: "hi")), to: peerId))
     /// ```
-    public static func request(_ method: UnicastMethod, to targetPeerId: UUID) -> RPCUnicastRequest {
+    public static func request(_ method: UnicastMethod, to targetPeerId: Int) -> RPCUnicastRequest {
         RPCUnicastRequest(
             entityCodingKey: codingKey,
             method: AnyRPCMethod(entityKey: codingKey, unicastMethod: method),
@@ -245,12 +245,12 @@ extension RPCEntity {
 ///
 /// 1 Peer への送信は `run(remoteOnly:)` / `run(remoteOnly:to:)` を使ってください。
 public enum RPCUnicastMultiTarget: Sendable {
-    /// `peerDirectory.connectedPeerIds` の全 Peer へそれぞれ unicast
+    /// `mcPeerIDUUIDWrapper.standby` の全 Peer へそれぞれ unicast
     case all
     /// 特定の 1 Peer へ unicast（`transforming` での絞り込み等に使用）
-    case peer(UUID)
+    case peer(Int)
     /// 複数の Peer それぞれへ unicast
-    case peers([UUID])
+    case peers([Int])
 }
 
 // MARK: - RPCTransformableUnicastMethod
