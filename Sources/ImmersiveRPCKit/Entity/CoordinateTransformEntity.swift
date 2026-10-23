@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import MultipeerConnectivity
 import simd
 
 @available(visionOS 26.0, *)
@@ -14,11 +13,11 @@ import simd
 public class CoordinateTransforms {
     public struct CoordinateSession {
         /// 交換元の id
-        public var myPeerId: Int
+        public var myPeerId: UUID
         /// 交換元 id が初期化済みか
         public var isMyPeerInitialized: Bool
         /// 交換先の id
-        public var otherPeerId: Int
+        public var otherPeerId: UUID
         /// 交換先 id が初期化済みか
         public var isOtherPeerInitialized: Bool
         /// 座標変換行列のリスト
@@ -43,17 +42,21 @@ public class CoordinateTransforms {
         public var affineMatrixAtoB: simd_float4x4
         /// B側の座標変換行列からA側の座標変換行列へのアフィン行列
         public var affineMatrixBtoA: simd_float4x4
+        /// 座標変換の許容誤差 (m)。推定に使った点の残差の RMSE がこれを超えると計算を失敗させる
+        public var rmseTolerance: Double
+        /// 直近に計算した座標変換の品質
+        public var registrationQuality: RegistrationQuality?
 
         public var isHost: Bool {
-            myPeerId > otherPeerId
+            myPeerId.uuidString > otherPeerId.uuidString
         }
 
-        public var hostPeerId: Int {
-            max(myPeerId, otherPeerId)
+        public var hostPeerId: UUID {
+            isHost ? myPeerId : otherPeerId
         }
 
-        public var clientPeerId: Int {
-            min(myPeerId, otherPeerId)
+        public var clientPeerId: UUID {
+            isHost ? otherPeerId : myPeerId
         }
 
         public enum PreparationState: Codable, Sendable {
@@ -66,21 +69,23 @@ public class CoordinateTransforms {
         }
 
         public init(state: PreparationState = .initial) {
-            self.myPeerId = 0
+            self.myPeerId = UUID()
             self.isMyPeerInitialized = false
-            self.otherPeerId = 0
+            self.otherPeerId = UUID()
             self.isOtherPeerInitialized = false
             self.A = []
             self.B = []
             self.state = state
             self.requestedTransform = false
             self.matrixCount = 0
-            self.matrixCountLimit = 4
+            self.matrixCountLimit = 6
             self.affineMatrixAtoB = .init()
             self.affineMatrixBtoA = .init()
+            self.rmseTolerance = 0.02
+            self.registrationQuality = nil
         }
 
-        mutating func appendTransform(peerId: Int, matrix: simd_float4x4) -> RPCResult {
+        mutating func appendTransform(peerId: UUID, matrix: simd_float4x4) -> RPCResult {
             guard isMyPeerInitialized && isOtherPeerInitialized else {
                 return .failure(RPCError("setTransform: peerId が未初期化です"))
             }
@@ -92,7 +97,7 @@ public class CoordinateTransforms {
                 B.append(matrix)
                 matrixCount = B.count
             } else {
-                return .failure(RPCError("setTransform: 不明な peerId \(peerId)"))
+                return .failure(RPCError("setTransform: 不明な peerId \(peerId.uuidString)"))
             }
 
             return .success(())
@@ -101,14 +106,14 @@ public class CoordinateTransforms {
 
     public var session: CoordinateSession = .init()
     /// 計算が完了したアフィン行列
-    public var affineMatrixs: [Int: simd_float4x4] = [:]
+    public var affineMatrixs: [UUID: simd_float4x4] = [:]
 
     public init() {}
 
     public struct InitMyPeerParam: Codable, Sendable {
-        /// アクセス元の peerIdHash
-        public let peerId: Int
-        public init(peerId: Int) { self.peerId = peerId }
+        /// アクセス元の peerId
+        public let peerId: UUID
+        public init(peerId: UUID) { self.peerId = peerId }
     }
     ///  初期化
     ///  座標交換の工程の1つ目
@@ -123,9 +128,9 @@ public class CoordinateTransforms {
     }
 
     public struct InitOtherPeerParam: Codable, Sendable {
-        /// アクセス先の peerIdHash
-        public let peerId: Int
-        public init(peerId: Int) { self.peerId = peerId }
+        /// アクセス先の peerId
+        public let peerId: UUID
+        public init(peerId: UUID) { self.peerId = peerId }
     }
 
     /// 相手の PeerId を登録
@@ -161,8 +166,8 @@ public class CoordinateTransforms {
     }
 
     public struct SetTransformParam: Codable, Sendable {
-        /// リクエスト元の peerIdHash
-        public let peerId: Int
+        /// リクエスト元の peerId
+        public let peerId: UUID
         public let matrix: simd_float4x4
     }
 
@@ -191,48 +196,57 @@ public class CoordinateTransforms {
         return .success(())
     }
 
-    ///  アフィン行列を計算
-    ///  - Parameters:
-    ///     - A: A側の座標変換行列のリスト
-    ///     - B: B側の座標変換行列のリスト
-    ///  - Returns: アフィン行列 `simd_float4x4`
-    func calculateTransformationMatrix(A: [[[Float]]], B: [[[Float]]]) -> [[Double]] {
-        let AMatrix: [[[Double]]] = A.map {
-            $0.toDoubleList().transpose4x4
-        }
-        let BMatrix: [[[Double]]] = B.map {
-            $0.toDoubleList().transpose4x4
-        }
-        return calcAffineMatrix(AMatrix, BMatrix)
+    ///  指先の位置から、A 座標を B 座標へ写す剛体変換を推定する（Umeyama 法）
+    ///
+    ///  RMSE が許容値を超えるとき、点数に余裕があれば外れ値を 1 点除いて再推定する。
+    ///  - Returns: 推定結果。A と B の個数が揃っていない、3 点未満、または点が一直線上のときは `nil`
+    func evaluateRegistration() -> (matrix: simd_float4x4, quality: RegistrationQuality)? {
+        let A = session.A.map { SIMD3<Double>($0.position) }
+        let B = session.B.map { SIMD3<Double>($0.position) }
+        guard A.count == B.count,
+            let estimate = calcRobustRigidTransform(from: A, to: B, rmseTolerance: session.rmseTolerance)
+        else { return nil }
+        let m = estimate.matrix
+        let matrix = simd_float4x4(
+            columns: (SIMD4<Float>(m.columns.0), SIMD4<Float>(m.columns.1), SIMD4<Float>(m.columns.2), SIMD4<Float>(m.columns.3)))
+        return (matrix, estimate.quality)
     }
 
-    ///  アフィン行列を計算
-    ///  - Parameter param: `ClacAffineMatrixParam`
-    ///  - Returns: `RPCResult`
+    ///  座標変換行列を計算
+    ///  - Returns: `RPCResult`。残差が `rmseTolerance` を超える場合は失敗
     func clacAffineMatrix() -> RPCResult {
         guard session.state == .confirm else {
             return .failure(
                 RPCError("clacAffineMatrix: confirm 状態でないため計算できません (current: \(session.state))"))
         }
-        let A = session.A
-        let B = session.B
 
-        // それぞれの要紤0が4つ存在しなければエラーを返す
-        if A.count != session.matrixCount || B.count != session.matrixCount {
+        // それぞれの要素が matrixCount 個存在しなければエラーを返す
+        if session.A.count != session.matrixCount || session.B.count != session.matrixCount {
             return .failure(RPCError("座標変換行列は\(session.matrixCount)つ必要です"))
         }
 
-        // ここで座標変換行列を計算する処理を追加
-        let affineMatrix = calculateTransformationMatrix(
-            A: A.map { $0.floatList },
-            B: B.map { $0.floatList }
-        )
-        session.affineMatrixAtoB = affineMatrix.tosimd_float4x4()
-        session.affineMatrixBtoA = affineMatrix.tosimd_float4x4().inverse
+        guard let (matrix, quality) = evaluateRegistration() else {
+            return .failure(RPCError("clacAffineMatrix: 座標変換を計算できません。指先の位置が一直線上に並んでいないか確認してください"))
+        }
+        session.registrationQuality = quality
+
+        guard quality.rmse <= session.rmseTolerance else {
+            return .failure(
+                RPCError(
+                    "座標のずれが大きすぎます (RMSE \(Self.millimeters(quality.rmse)) mm > 許容 \(Self.millimeters(session.rmseTolerance)) mm)。もう一度計測してください"
+                ))
+        }
+
+        session.affineMatrixAtoB = matrix
+        session.affineMatrixBtoA = matrix.inverse
         return .success(())
     }
 
-    func getAffineMatrixAtoB(peerId: Int) -> (simd_float4x4, Bool) {
+    private static func millimeters(_ meters: Double) -> String {
+        String(format: "%.1f", meters * 1000)
+    }
+
+    func getAffineMatrixAtoB(peerId: UUID) -> (simd_float4x4, Bool) {
         if session.affineMatrixAtoB == .init() {
             return (.init(), false)
         }
@@ -267,18 +281,24 @@ public class CoordinateTransforms {
             return nil
         }
 
-        let offsetValue: Float = 0.3
-        let offset: SIMD3<Float>
-
-        switch session.matrixCount {
-        case 1: offset = SIMD3<Float>(0, offsetValue, 0)
-        case 2: offset = SIMD3<Float>(offsetValue, 0, 0)
-        case 3: offset = SIMD3<Float>(0, 0, offsetValue)
-        default: offset = .zero
-        }
+        let offsetIndex = session.matrixCount - 1
+        let offset = Self.guideOffsets.indices.contains(offsetIndex) ? Self.guideOffsets[offsetIndex] : .zero
 
         return position + offset
     }
+
+    /// 1 点目の位置を基準にした、2 点目以降の指先の目安位置。
+    /// 回転の誤差は点の広がりが大きいほど小さくなるため、立方体の頂点に近い非共面の配置にしている。
+    static let guideOffsets: [SIMD3<Float>] = {
+        let d: Float = 0.3
+        return [
+            SIMD3<Float>(0, d, 0),
+            SIMD3<Float>(d, 0, 0),
+            SIMD3<Float>(0, 0, d),
+            SIMD3<Float>(d, d, 0),
+            SIMD3<Float>(0, d, d),
+        ]
+    }()
 }
 
 ///  座標変換処理を行う構造体

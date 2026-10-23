@@ -250,6 +250,11 @@ func matmul4x4_4x1(_ A: simd_float4x4, _ B: SIMD4<Float>) -> SIMD3<Float> {
 
  calcAffineMatrix(A, B)
  */
+/// 12 自由度のアフィン変換を最小二乗で求める旧実装。
+///
+/// 現在の座標交換では使っていない（`calcRigidTransform` を使う）。
+/// 点数が 4 点だと解が一意に決まり誤差が平均化されないこと、戻り値が行優先の行列（`tosimd_float4x4()` で
+/// 変換すると転置された simd 行列になる）ことに注意。
 func calcAffineMatrix(_ A: [[[Double]]], _ B: [[[Double]]]) -> [[Double]] {
     let n = A.count
 
