@@ -278,6 +278,10 @@ var body: some Scene {
 座標共有が完了すると `coordinateTransforms.affineMatrixs[otherPeerId]` にアフィン行列が格納されます。
 また `RPCModel.affineMatrixProvider` に設定されるため、 `run(transforming:)` から自動適用できます。
 
+指先の位置は 6 点（`session.matrixCountLimit`）を集め、各点は約 1 秒間のサンプルから外れ値を除いた平均で決めます。
+行列は Umeyama 法（回転 + 平行移動の剛体変換）で求め、残差の RMSE が `session.rmseTolerance`（既定 2 cm）を超える場合は再計測を促します。
+RMSE が超えても点数に余裕があるときは、ずれが最も大きい 1 点を除いて再計算します。
+
 ---
 
 ## リクエスト型

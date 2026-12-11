@@ -899,13 +899,15 @@ struct ImmersiveRPCKitAllTests {
             _ = transforms.initMyPeer(param: .init(peerId: 100))
             _ = transforms.initOtherPeer(param: .init(peerId: 200))
 
-            for i in 0..<4 {
+            let limit = transforms.session.matrixCountLimit
+            for i in 0..<limit {
                 let matrix = simd_float4x4(pos: .init(Float(i), 0, 0))
                 let result = transforms.setTransform(param: .init(peerId: 200, matrix: matrix))
                 #expect(result.success)
+                #expect(transforms.session.state != .confirm || i == limit - 1)
             }
 
-            #expect(transforms.session.matrixCount == 4)
+            #expect(transforms.session.matrixCount == limit)
             #expect(transforms.session.state == .confirm)
         }
 

@@ -25,6 +25,14 @@ struct ConfirmView: View {
             Text("B").font(.title)
             Text(coordinateTransforms.session.B.description)
 
+            if let quality = coordinateTransforms.evaluateRegistration()?.quality {
+                Text("位置合わせの誤差 (RMSE): \(millimeters(quality.rmse)) mm / 最大 \(millimeters(quality.maxResidual)) mm")
+                if !quality.excludedIndices.isEmpty {
+                    Text("ずれが大きい \(quality.excludedIndices.map { "\($0 + 1)" }.joined(separator: ", ")) 点目を除いて計算しました")
+                        .foregroundColor(.orange)
+                }
+            }
+
             Button(action: {
                 prepared()
             }) {
@@ -40,6 +48,10 @@ struct ConfirmView: View {
                 }
             }
         }
+    }
+
+    private func millimeters(_ meters: Double) -> String {
+        String(format: "%.1f", meters * 1000)
     }
 
     private func prepared() {
