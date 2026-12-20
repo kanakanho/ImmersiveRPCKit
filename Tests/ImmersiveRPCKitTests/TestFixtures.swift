@@ -18,9 +18,12 @@ final class MockHandler {
     var broadcastMessages: [String] = []
     var unicastValues: [Int] = []
     var failureCallCount: Int = 0
+    /// 直近の broadcast を処理したスレッドがメインスレッドだったか
+    var lastBroadcastOnMainThread: Bool?
 
     func handleBroadcast(message: String) -> RPCResult {
         broadcastMessages.append(message)
+        lastBroadcastOnMainThread = Thread.isMainThread
         return RPCResult()
     }
 
@@ -33,8 +36,8 @@ final class MockHandler {
 // MARK: - MockEntity
 //
 // BroadcastMethod と UnicastMethod の両方を持つシンプルな Entity。
-// `.ping`: 成功 + allowRetry = true
-// `.alwaysFail`: 失敗 + allowRetry = false
+// `.ping` / `.setValue`: 成功
+// `.alwaysFail`: 失敗
 
 struct MockEntity: RPCEntity {
     static let codingKey = "testMock"
@@ -56,13 +59,6 @@ struct MockEntity: RPCEntity {
             }
         }
 
-        var allowRetry: Bool {
-            switch self {
-            case .ping: return true
-            case .alwaysFail: return false
-            }
-        }
-
         enum CodingKeys: CodingKey { case ping, alwaysFail }
     }
 
@@ -80,13 +76,6 @@ struct MockEntity: RPCEntity {
             switch self {
             case .setValue(let p): return handler.handleUnicast(value: p.value)
             case .alwaysFail(let p): return RPCResult(p.reason)
-            }
-        }
-
-        var allowRetry: Bool {
-            switch self {
-            case .setValue: return true
-            case .alwaysFail: return false
             }
         }
 

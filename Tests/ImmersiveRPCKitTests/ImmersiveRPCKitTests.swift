@@ -256,60 +256,12 @@ struct ImmersiveRPCKitAllTests {
             let req = MockEntity.request(.ping(.init(message: "bcast")))
             // RPCBroadcastRequest には targetPeerId フィールドがない（コンパイル時に保証）
             #expect(req.entityCodingKey == MockEntity.codingKey)
-            #expect(req.allowRetry == true)
         }
 
         @Test func unicastRequestHasTargetPeerId() {
             let req = MockEntity.request(.setValue(.init(value: 5)), to: 42)
             #expect(req.entityCodingKey == MockEntity.codingKey)
             #expect(req.targetPeerId == 42)
-        }
-
-        @Test func alwaysFailBroadcastAllowRetryIsFalse() {
-            let req = MockEntity.request(.alwaysFail(.init(reason: "test")))
-            #expect(req.allowRetry == false)
-        }
-    }
-
-    // MARK: - AcknowledgmentEntity テスト
-
-    @Suite @MainActor struct AcknowledgmentEntityTests {
-
-        @Test func encodingDecodingRoundTrip() throws {
-            var receivedId: UUID? = nil
-            let handler = AcknowledgmentHandler { id in receivedId = id }
-            let registry = MethodRegistry()
-            registry.register(AcknowledgmentEntity.self, handler: handler)
-
-            let targetId = UUID()
-            let method = AnyRPCMethod(
-                entityKey: AcknowledgmentEntity.codingKey,
-                unicastMethod: AcknowledgmentEntity.UnicastMethod.ack(.init(requestId: targetId))
-            )
-            let schema = RequestSchema(peerId: 0, method: method)
-            let data = try JSONEncoder().encode(schema)
-            let decoder = JSONDecoder()
-            decoder.userInfo[.methodRegistry] = registry
-            let decoded = try decoder.decode(RequestSchema.self, from: data)
-
-            let result = registry.execute(decoded.method)
-            #expect(result.success)
-            #expect(receivedId == targetId)
-        }
-
-        @Test func executeCallsOnAck() {
-            let expectedId = UUID()
-            var calledId: UUID? = nil
-            let handler = AcknowledgmentHandler { id in calledId = id }
-            let registry = MethodRegistry()
-            registry.register(AcknowledgmentEntity.self, handler: handler)
-
-            let method = AnyRPCMethod(
-                entityKey: AcknowledgmentEntity.codingKey,
-                unicastMethod: AcknowledgmentEntity.UnicastMethod.ack(.init(requestId: expectedId))
-            )
-            _ = registry.execute(method)
-            #expect(calledId == expectedId)
         }
     }
 
