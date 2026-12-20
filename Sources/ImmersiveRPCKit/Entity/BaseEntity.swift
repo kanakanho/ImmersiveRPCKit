@@ -19,13 +19,7 @@ public protocol RPCBroadcastMethod: Codable, Sendable {
     /// このメソッドを実行するハンドラの型
     associatedtype Handler
     /// ハンドラでメソッドを実行し、結果を返す
-    @MainActor func execute(on handler: Handler) -> RPCResult
-    /// 失敗時に再送するかどうか（デフォルト: true）
-    var allowRetry: Bool { get }
-}
-
-extension RPCBroadcastMethod {
-    public var allowRetry: Bool { true }
+    func execute(on handler: Handler) -> RPCResult
 }
 
 // MARK: - RPCUnicastMethod
@@ -39,13 +33,7 @@ public protocol RPCUnicastMethod: Codable, Sendable {
     /// このメソッドを実行するハンドラの型
     associatedtype Handler
     /// ハンドラでメソッドを実行し、結果を返す
-    @MainActor func execute(on handler: Handler) -> RPCResult
-    /// 失敗時に再送するかどうか（デフォルト: true）
-    var allowRetry: Bool { get }
-}
-
-extension RPCUnicastMethod {
-    public var allowRetry: Bool { true }
+    func execute(on handler: Handler) -> RPCResult
 }
 
 // MARK: - NoMethod placeholder
@@ -73,9 +61,6 @@ public enum NoMethod<H>: RPCBroadcastMethod, RPCUnicastMethod {
         // 到達不能コード: NoMethod はインスタンス化できないため呼ばれることはない
         .failure(RPCError("NoMethod should never be executed."))
     }
-
-    /// 明示的に宣言して 2 つのプロトコルの拡張間の曖昧さを回避
-    public var allowRetry: Bool { true }
 }
 
 // NoMethod はケースなし（uninhabited）のため @unchecked Sendable は安全
@@ -149,8 +134,6 @@ public struct RPCBroadcastRequest {
     let entityCodingKey: String
     /// 型消去済みメソッド（エンコード・実行用）
     let method: AnyRPCMethod
-    /// 失敗時に再送するかどうか
-    let allowRetry: Bool
 }
 
 // MARK: - RPCLocalRequest
@@ -165,8 +148,6 @@ public struct RPCLocalRequest {
     let entityCodingKey: String
     /// 型消去済みメソッド（実行用）
     let method: AnyRPCMethod
-    /// 失敗時に再送するかどうか
-    let allowRetry: Bool
 }
 
 // MARK: - RPCUnicastRequest
@@ -182,8 +163,6 @@ public struct RPCUnicastRequest {
     let method: AnyRPCMethod
     /// 送信先 Peer ID
     let targetPeerId: Int
-    /// 失敗時に再送するかどうか
-    let allowRetry: Bool
 }
 
 // MARK: - RPCEntity factory helpers
@@ -200,8 +179,7 @@ extension RPCEntity {
     public static func request(_ method: BroadcastMethod) -> RPCBroadcastRequest {
         RPCBroadcastRequest(
             entityCodingKey: codingKey,
-            method: AnyRPCMethod(entityKey: codingKey, broadcastMethod: method),
-            allowRetry: method.allowRetry
+            method: AnyRPCMethod(entityKey: codingKey, broadcastMethod: method)
         )
     }
 
@@ -216,8 +194,7 @@ extension RPCEntity {
     public static func localRequest(_ method: UnicastMethod) -> RPCLocalRequest {
         RPCLocalRequest(
             entityCodingKey: codingKey,
-            method: AnyRPCMethod(entityKey: codingKey, unicastMethod: method),
-            allowRetry: method.allowRetry
+            method: AnyRPCMethod(entityKey: codingKey, unicastMethod: method)
         )
     }
 
@@ -232,8 +209,7 @@ extension RPCEntity {
         RPCUnicastRequest(
             entityCodingKey: codingKey,
             method: AnyRPCMethod(entityKey: codingKey, unicastMethod: method),
-            targetPeerId: targetPeerId,
-            allowRetry: method.allowRetry
+            targetPeerId: targetPeerId
         )
     }
 }

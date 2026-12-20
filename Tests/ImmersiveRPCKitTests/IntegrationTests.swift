@@ -19,9 +19,9 @@ extension ImmersiveRPCKitAllTests {
 
     /// RPCModel.receiveRequest が正しく動作するかを検証するスイート。
     ///
-    /// - 正常リクエスト: ハンドラ実行 → ACK をリモート Peer へ送信
+    /// - 正常リクエスト: ハンドラ実行のみ（返送なし）
     /// - 失敗リクエスト: Error をリモート Peer へ送信
-    /// - 内部 Entity（ACK / Error）: ハンドラ実行のみ（ACK の再送なし）
+    /// - 内部 Entity（Error）: ハンドラ実行のみ（返送なし）
     @Suite @MainActor struct RPCModelReceiveIntegrationTests {
         let sendWrapper: ExchangeDataWrapper
         let receiveWrapper: ExchangeDataWrapper
@@ -51,7 +51,7 @@ extension ImmersiveRPCKitAllTests {
 
         // MARK: 正常フロー
 
-        @Test func receiveNormalBroadcastRequest_executesHandlerAndSendsAck() async throws {
+        @Test func receiveNormalBroadcastRequest_executesHandlerWithoutReply() async throws {
             let method = AnyRPCMethod(
                 entityKey: MockEntity.codingKey,
                 broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "from-remote"))
@@ -64,18 +64,12 @@ extension ImmersiveRPCKitAllTests {
             // ハンドラが呼ばれている
             #expect(mockHandler.broadcastMessages.contains("from-remote"))
 
-            // ACK が sendWrapper に書き込まれている
-            let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(!sent.data.isEmpty)
-            // ACK は送信元 Peer ID へ unicast
-            #expect(sent.mcPeerId == remotePeer.hash)
-
-            // ACK の entityCodingKey が "ack" であることを確認
-            let decoded = try decodeSentSchema(from: sent, using: model.methodRegistry)
-            #expect(decoded.method.entityCodingKey == AcknowledgmentEntity.codingKey)
+            // 成功時は何も返送しない
+            let sent = await nextValue(from: sendWrapper)
+            #expect(sent == nil)
         }
 
-        @Test func receiveNormalUnicastRequest_executesHandlerAndSendsAck() async throws {
+        @Test func receiveNormalUnicastRequest_executesHandlerWithoutReply() async throws {
             let method = AnyRPCMethod(
                 entityKey: MockEntity.codingKey,
                 unicastMethod: MockEntity.UnicastMethod.setValue(.init(value: 55))
@@ -85,37 +79,13 @@ extension ImmersiveRPCKitAllTests {
             let result = model.receiveRequest(schema)
             #expect(result.success)
             #expect(mockHandler.unicastValues.contains(55))
-            let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.mcPeerId == remotePeer.hash)
-        }
-
-        @Test func ackRequestIdMatchesSchemaId() async throws {
-            var ackedId: UUID? = nil
-            // モデルの ACK ハンドラをテスト用に上書き
-            model.methodRegistry.updateHandler(
-                AcknowledgmentEntity.self,
-                handler: AcknowledgmentHandler { id in ackedId = id }
-            )
-
-            let method = AnyRPCMethod(
-                entityKey: MockEntity.codingKey,
-                broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "ack-id-test"))
-            )
-            let requestId = UUID()
-            let schema = RequestSchema(id: requestId, peerId: remotePeer.hash, method: method)
-
-            _ = model.receiveRequest(schema)
-
-            // 送信された ACK のリクエストデータを再デコードして ACK ID を取り出す
-            let sentAck = try #require(await nextValue(from: sendWrapper))
-            let decodedAck = try decodeSentSchema(from: sentAck, using: model.methodRegistry)
-            _ = model.methodRegistry.execute(decodedAck.method)
-            #expect(ackedId == requestId)
+            let sent = await nextValue(from: sendWrapper)
+            #expect(sent == nil)
         }
 
         // MARK: 失敗フロー
 
-        @Test func receiveFailingRequest_sendsErrorNotAck() async throws {
+        @Test func receiveFailingRequest_sendsError() async throws {
             let method = AnyRPCMethod(
                 entityKey: MockEntity.codingKey,
                 broadcastMethod: MockEntity.BroadcastMethod.alwaysFail(
@@ -158,23 +128,9 @@ extension ImmersiveRPCKitAllTests {
             #expect(receivedErrorMsg == "propagated-error")
         }
 
-        // MARK: 内部 Entity（ACK / Error）は再 ACK しない
+        // MARK: 内部 Entity（Error）は返送しない
 
-        @Test func receiveAckEntity_doesNotSendAckBack() async throws {
-            let ackMethod = AnyRPCMethod(
-                entityKey: AcknowledgmentEntity.codingKey,
-                unicastMethod: AcknowledgmentEntity.UnicastMethod.ack(.init(requestId: UUID()))
-            )
-            let schema = RequestSchema(peerId: remotePeer.hash, method: ackMethod)
-
-            let result = model.receiveRequest(schema)
-            #expect(result.success)
-            // ACK を受け取っても sendWrapper にデータが書き込まれない（再 ACK 不要）
-            let sent = await nextValue(from: sendWrapper)
-            #expect(sent == nil)
-        }
-
-        @Test func receiveErrorEntity_doesNotSendAckBack() async throws {
+        @Test func receiveErrorEntity_doesNotReply() async throws {
             let errorMethod = AnyRPCMethod(
                 entityKey: ErrorEntitiy.codingKey,
                 unicastMethod: ErrorEntitiy.UnicastMethod.error(
@@ -187,6 +143,24 @@ extension ImmersiveRPCKitAllTests {
             // Error を受け取っても sendWrapper にデータが書き込まれない
             let sent = await nextValue(from: sendWrapper)
             #expect(sent == nil)
+        }
+
+        // MARK: 受信ストリーム経由のフロー
+
+        @Test func receiveViaStream_executesHandlerOnCreatorActor() async throws {
+            let method = AnyRPCMethod(
+                entityKey: MockEntity.codingKey,
+                broadcastMethod: MockEntity.BroadcastMethod.ping(.init(message: "via-stream"))
+            )
+            let schema = RequestSchema(peerId: remotePeer.hash, method: method)
+            receiveWrapper.setData(try JSONEncoder().encode(schema))
+
+            for _ in 0..<100 where !mockHandler.broadcastMessages.contains("via-stream") {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(mockHandler.broadcastMessages.contains("via-stream"))
+            // MainActor 上で生成した RPCModel は MainActor 上でハンドラを実行する
+            #expect(mockHandler.lastBroadcastOnMainThread == true)
         }
 
         // MARK: SpatialEntity を含む変換送受信フロー

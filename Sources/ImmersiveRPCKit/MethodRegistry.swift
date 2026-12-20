@@ -46,7 +46,7 @@ struct AnyRPCMethod: Sendable {
     /// この Method が属する Entity の codingKey
     let entityCodingKey: String
     private let _encode: @Sendable (Encoder) throws -> Void
-    private let _execute: @MainActor @Sendable (Any) -> RPCResult
+    private let _execute: @Sendable (Any) -> RPCResult
 
     /// BroadcastMethod コンテナを生成する
     init<M: RPCBroadcastMethod>(entityKey: String, broadcastMethod: M) {
@@ -55,7 +55,7 @@ struct AnyRPCMethod: Sendable {
             var container = encoder.container(keyedBy: ScopeCodingKey.self)
             try container.encode(broadcastMethod, forKey: .broadcast)
         }
-        self._execute = { @MainActor handler in
+        self._execute = { handler in
             guard let typedHandler = handler as? M.Handler else {
                 return RPCResult("Handler type mismatch for entity '\(entityKey)'. Expected \(M.Handler.self).")
             }
@@ -70,7 +70,7 @@ struct AnyRPCMethod: Sendable {
             var container = encoder.container(keyedBy: ScopeCodingKey.self)
             try container.encode(unicastMethod, forKey: .unicast)
         }
-        self._execute = { @MainActor handler in
+        self._execute = { handler in
             guard let typedHandler = handler as? M.Handler else {
                 return RPCResult("Handler type mismatch for entity '\(entityKey)'. Expected \(M.Handler.self).")
             }
@@ -79,7 +79,7 @@ struct AnyRPCMethod: Sendable {
     }
 
     /// 型消去されたハンドラでメソッドを実行する
-    @MainActor func execute(on handler: Any) -> RPCResult {
+    func execute(on handler: Any) -> RPCResult {
         _execute(handler)
     }
 }
@@ -97,8 +97,8 @@ extension AnyRPCMethod: Encodable {
 /// 各 `RPCModel` は専有の `MethodRegistry` インスタンスを保持します（per-instance 設計）。
 /// 複数の `RPCModel` を同一プロセスで共存させても互いに干渉しません。
 ///
-/// - Note: 登録・実行操作はすべて `@MainActor` 上で行います。
-///         `decode(entityKey:from:)` は登録完了後に読み取り専用で使うため `nonisolated` です。
+/// - Note: 登録・実行操作は所有する `RPCModel` と同じアクター上で行います。
+///         `decode(entityKey:from:)` は登録完了後に読み取り専用で使います。
 public final class MethodRegistry: @unchecked Sendable {
     /// codingKey → デコーダ関数
     private var decoders: [String: (Decoder) throws -> AnyRPCMethod] = [:]
@@ -153,7 +153,7 @@ public final class MethodRegistry: @unchecked Sendable {
     // MARK: Execute
 
     /// 登録されたハンドラでメソッドを実行する
-    @MainActor func execute(_ method: AnyRPCMethod) -> RPCResult {
+    func execute(_ method: AnyRPCMethod) -> RPCResult {
         guard let handler = handlers[method.entityCodingKey] else {
             return RPCResult("No handler registered for entity '\(method.entityCodingKey)'.")
         }

@@ -16,7 +16,7 @@ import simd
 /// 内部ワイヤーフォーマット
 ///
 /// ユーザーは `RPCRequest` を介して `RPCModel.send(_:)` を使います。
-/// `RequestSchema` は `RPCModel` と `RequestQueue` 内部でのみ使用されます。
+/// `RequestSchema` は `RPCModel` 内部でのみ使用されます。
 struct RequestSchema: Encodable {
     /// 通信の一意な ID
     let id: UUID
@@ -101,16 +101,16 @@ extension RequestSchema: Decodable {
 ///     ]
 /// )
 /// ```
+/// - Note: `RPCModel` は特定のアクターに束縛されません。
+///   受信したリクエストのハンドラは、`RPCModel` を生成したアクター（SwiftUI から生成した場合は MainActor）上で実行されます。
+///   ローカル実行・送信を行う `run` 系メソッドも同じアクターから呼び出してください。
 @available(visionOS 26.0, *)
-@MainActor
 @Observable
 public class RPCModel {
     /// 送信するデータ
     private var sendExchangeDataWrapper = ExchangeDataWrapper()
     /// 受信したデータ
     private var receiveExchangeDataWrapper = ExchangeDataWrapper()
-    /// リクエストキュー（再送管理用）
-    private let requestQueue: RequestQueue
 
     /// この RPCModel 専用のレジストリインスタンス。
     let methodRegistry = MethodRegistry()
@@ -133,32 +133,26 @@ public class RPCModel {
 
     /// 受信ストリームの購読タスク
     @ObservationIgnored
-    nonisolated(unsafe) private var receiveStreamTask: Task<Void, Never>?
+    private var receiveStreamTask: Task<Void, Never>?
 
     /// - Parameters:
     ///   - sendExchangeDataWrapper: 送信用ラッパー
     ///   - receiveExchangeDataWrapper: 受信用ラッパー
     ///   - mcPeerIDUUIDWrapper: Peer ID 管理ラッパー
     ///   - entities: 利用する Entity の登録エントリ（`RPCEntityRegistration<E>(handler:)` で生成）
+    ///   - isolation: 受信したリクエストを処理するアクター。省略時は呼び出し元のアクター
     public init(
         sendExchangeDataWrapper: ExchangeDataWrapper,
         receiveExchangeDataWrapper: ExchangeDataWrapper,
         mcPeerIDUUIDWrapper: MCPeerIDUUIDWrapper,
         entities: [any RPCEntityRegistrable] = [],
-        retriesTimeout: TimeInterval = 1.0,
-        maxRetries: Int = 3
+        isolation: isolated (any Actor)? = #isolation
     ) {
         self.sendExchangeDataWrapper = sendExchangeDataWrapper
         self.receiveExchangeDataWrapper = receiveExchangeDataWrapper
         self.mcPeerIDUUIDWrapper = mcPeerIDUUIDWrapper
-        self.requestQueue = RequestQueue(timeout: retriesTimeout, maxRetries: maxRetries)
 
         jsonDecoder.userInfo[.methodRegistry] = methodRegistry
-
-        // リクエストキューの再送コールバックを設定
-        requestQueue.onRetry = { @MainActor [weak self] request in
-            self?.resendRequest(request)
-        }
 
         // ユーザー定義 Entity を登録
         for entry in entities {
@@ -166,15 +160,6 @@ public class RPCModel {
         }
 
         // フレームワーク内部用 Entity（変更不要）
-        // ACK: 受信時にリクエストキューから削除する
-        let queue = requestQueue
-        methodRegistry.register(
-            AcknowledgmentEntity.self,
-            handler: AcknowledgmentHandler { requestId in
-                Task { @MainActor in queue.dequeue(requestId) }
-            }
-        )
-
         // Error: 受信時にログ出力する（デフォルト動作）
         methodRegistry.register(
             ErrorEntitiy.self,
@@ -185,11 +170,13 @@ public class RPCModel {
 
         // AsyncStream を直接購読→メッセージの欠落を防ぐ
         // Task を保持することで RPCModel の deinit 時に確実にキャンセルできる
-        receiveStreamTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            for await value in receiveExchangeDataWrapper.stream {
-                guard !Task.isCancelled else { break }
-                receiveExchangeDataDidChange(value)
+        // isolation をキャプチャし、受信処理を生成元と同じアクター上で行う
+        let stream = receiveExchangeDataWrapper.stream
+        receiveStreamTask = Task { [weak self] in
+            _ = isolation
+            for await value in stream {
+                guard !Task.isCancelled, let self else { break }
+                self.receiveExchangeDataDidChange(value)
             }
         }
     }
@@ -279,8 +266,7 @@ public class RPCModel {
             let request = RPCUnicastRequest(
                 entityCodingKey: request.entityCodingKey,
                 method: request.method,
-                targetPeerId: peerId,
-                allowRetry: request.allowRetry
+                targetPeerId: peerId
             )
             logRequest(request)
             return send(request)
@@ -324,8 +310,7 @@ public class RPCModel {
             let request = RPCUnicastRequest(
                 entityCodingKey: request.entityCodingKey,
                 method: request.method,
-                targetPeerId: peerId,
-                allowRetry: request.allowRetry
+                targetPeerId: peerId
             )
             logRequest(request)
             return send(request)
@@ -446,9 +431,6 @@ public class RPCModel {
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("Failed to encode request"))
         }
-        if request.allowRetry {
-            requestQueue.enqueue(schema)
-        }
         sendExchangeDataWrapper.setData(requestData)
         return .success(())
     }
@@ -463,9 +445,6 @@ public class RPCModel {
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("Failed to encode request"))
         }
-        if request.allowRetry {
-            requestQueue.enqueue(schema)
-        }
         sendExchangeDataWrapper.setData(requestData, to: request.targetPeerId)
         return .success(())
     }
@@ -476,15 +455,10 @@ public class RPCModel {
     /// - Parameters: request: `RequestSchema`
     /// - Returns: `RPCResult`
     func receiveRequest(_ request: RequestSchema) -> RPCResult {
-        let entityKey = request.method.entityCodingKey
-        let isInternal =
-            entityKey == AcknowledgmentEntity.codingKey
-            || entityKey == ErrorEntitiy.codingKey
-
         let rpcResult = methodRegistry.execute(request.method)
 
-        // 内部 Entity（ACK・Error）はここで終了（ACK 返送不要）
-        if isInternal {
+        // 内部 Entity（Error）はここで終了（エラーの返送はしない）
+        if request.method.entityCodingKey == ErrorEntitiy.codingKey {
             return rpcResult
         }
 
@@ -493,8 +467,6 @@ public class RPCModel {
         }
 
         logRequest(request)
-
-        sendAcknowledgment(requestId: request.id, to: request.peerId)
         return rpcResult
     }
 
@@ -514,33 +486,6 @@ public class RPCModel {
         sendExchangeDataWrapper.setData(requestData, to: peerId)
         logRequest(schema)
         return .failure(RPCError(message))
-    }
-
-    /// Acknowledgment を特定 Peer へ送信（内部ヘルパー）
-    private func sendAcknowledgment(requestId: UUID, to peerId: Int) {
-        let method = AnyRPCMethod(
-            entityKey: AcknowledgmentEntity.codingKey,
-            unicastMethod: AcknowledgmentEntity.UnicastMethod.ack(.init(requestId: requestId))
-        )
-        let schema = RequestSchema(peerId: mcPeerIDUUIDWrapper.mine.hash, method: method)
-        guard let requestData = try? jsonEncoder.encode(schema) else {
-            print("[ImmersiveRPCKit] Failed to encode acknowledgment")
-            return
-        }
-        sendExchangeDataWrapper.setData(requestData, to: peerId)
-    }
-
-    /// リクエストを再送信
-    private func resendRequest(_ request: RequestSchema) {
-        guard let requestData = try? jsonEncoder.encode(request) else {
-            print("[ImmersiveRPCKit] Failed to encode request for resend")
-            return
-        }
-        if let peerID = mcPeerIDUUIDWrapper.standby.first(where: { $0.hash == request.peerId }) {
-            sendExchangeDataWrapper.setData(requestData, to: peerID.hash)
-        } else {
-            sendExchangeDataWrapper.setData(requestData)
-        }
     }
 
     /// RPCMethod の Logger

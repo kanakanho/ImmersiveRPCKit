@@ -6,7 +6,7 @@ MultipeerConnectivity を使って visionOS アプリ間で型安全に RPC (Rem
 - `RPCModel` 本体は **変更不要** — Entity の追加は `init(entities:)` に渡すだけ
 - **Broadcast / Unicast** を型レベルで区別 — `BroadcastMethod` を特定 Peer へ送るコードはコンパイルエラーになります
 - **`run` 1 本で** ローカル実行・リモート送信・座標変換のパターンを使い分けられます
-- 自動 ACK・失敗時の再送機能が内蔵されています
+- `RPCModel` は MainActor に縛られず、生成元のアクター上で受信リクエストを処理します
 
 ## 要件
 
@@ -532,18 +532,11 @@ Text(chatHandler.messages.last ?? "")
 
 ---
 
-## 再送機能
+## 実行されるアクター
 
-デフォルトですべてのメソッドは **失敗時に自動再送**されます。
-特定のメソッドで無効にするには `allowRetry` を `false` に返します。
-
-```swift
-var allowRetry: Bool {
-    switch self {
-    case .sendMessage: return false   // 再送不要
-    }
-}
-```
+`RPCModel` は特定のアクターに束縛されません。受信したリクエストのハンドラは、
+`RPCModel` を生成したアクター上で実行されます（SwiftUI の View などから生成した場合は MainActor）。
+`run` 系メソッドも同じアクターから呼び出してください。
 
 ---
 
@@ -551,10 +544,9 @@ var allowRetry: Bool {
 
 `RPCModel` は以下の内部 Entity を自動で登録します。ユーザーが意識する必要はありません。
 
-| Entity                 | codingKey | 動作                                           |
-| ---------------------- | --------- | ---------------------------------------------- |
-| `AcknowledgmentEntity` | `"ack"`   | ACK 受信時にリクエストキューからエントリを削除 |
-| `ErrorEntitiy`         | `"error"` | エラー受信時にコンソールへログ出力             |
+| Entity         | codingKey | 動作                               |
+| -------------- | --------- | ---------------------------------- |
+| `ErrorEntitiy` | `"error"` | エラー受信時にコンソールへログ出力 |
 
 ---
 
@@ -580,7 +572,6 @@ RPCModel
                                                               ▼
                                                          受信側 RPCModel
                                                            MethodRegistry → handler.execute(on:)
-                                                           成功 → ACK 自動送信
                                                            失敗 → Error 自動送信
 ```
 
