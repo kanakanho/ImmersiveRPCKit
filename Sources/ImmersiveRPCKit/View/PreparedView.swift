@@ -17,12 +17,20 @@ struct PreparedView: View {
     }
 
     var body: some View {
-        Text(coordinateTransforms.session.affineMatrixAtoB.debugDescription)
-        Button(action: {
-            _ = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.resetPeer))
-        }) {
-            Text("設定を完了しました")
+        VStack {
+            Text("設定を完了しました").font(.title)
+            Text(coordinateTransforms.session.affineMatrixAtoB.debugDescription)
+            Button(action: {
+                returnToInitial()
+            }) {
+                Text("最初の画面に戻る")
+            }
         }
+    }
+
+    /// session を初期化して InitialView に戻る。計算済みの affineMatrixs は保持される
+    private func returnToInitial() {
+        _ = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.resetPeer))
     }
 }
 

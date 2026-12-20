@@ -29,6 +29,14 @@ struct InitialView: View {
     }
 
     private func initPeer() {
+        // resetPeer で session が作り直されていても、毎回自分の peerId を登録し直す
+        let initMyPeerRPCResult = rpcModel.run(
+            localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: rpcModel.mcPeerIDUUIDWrapper.mine.hash))))
+        if case .failure(let e) = initMyPeerRPCResult {
+            errorMessage = e.message
+            return
+        }
+
         // 次の画面に遷移
         let setStateRPCResult = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.setState(.init(state: .selecting))))
         if case .failure(let e) = setStateRPCResult {
