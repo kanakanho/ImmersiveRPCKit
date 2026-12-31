@@ -131,7 +131,13 @@ public class RPCModel {
     ///     coordinateTransforms.affineMatrixs[peerId]
     /// }
     /// ```
-    public var affineMatrixProvider: ((Int) -> simd_float4x4?)?
+    @available(*, deprecated, message: "座標は共有空間で送ってください。CoordinateTransforms.sharedMatrix(fromDisplay:) と SharedSpaceRoot を使います")
+    public var affineMatrixProvider: ((Int) -> simd_float4x4?)? {
+        get { transformingMatrixProvider }
+        set { transformingMatrixProvider = newValue }
+    }
+    /// `affineMatrixProvider` の中身（ライブラリ内から非推奨の警告なしに設定するため）
+    @ObservationIgnored var transformingMatrixProvider: ((Int) -> simd_float4x4?)?
 
     private let jsonDecoder = JSONDecoder()
     private let jsonEncoder = JSONEncoder()
@@ -139,6 +145,16 @@ public class RPCModel {
     /// 受信ストリームの購読タスク
     @ObservationIgnored
     private var receiveStreamTask: Task<Void, Never>?
+
+    /// 受信したリクエストを処理するアクター（`init` の `isolation`）
+    @ObservationIgnored
+    let isolation: (any Actor)?
+
+    /// MainActor 上で受信したリクエストを処理するか
+    var isMainActorIsolated: Bool {
+        guard let isolation else { return false }
+        return isolation === MainActor.shared
+    }
 
     /// - Parameters:
     ///   - sendExchangeDataWrapper: 送信用ラッパー
@@ -156,6 +172,7 @@ public class RPCModel {
         self.sendExchangeDataWrapper = sendExchangeDataWrapper
         self.receiveExchangeDataWrapper = receiveExchangeDataWrapper
         self.peerWrapper = peerWrapper
+        self.isolation = isolation
 
         jsonDecoder.userInfo[.methodRegistry] = methodRegistry
 
@@ -225,7 +242,7 @@ public class RPCModel {
     //   - run(remoteOnly:toEach:) — 複数 Peer へそれぞれ unicast 送信
     //   - run(sync:)       — ローカル実行 + request.targetPeerId へ unicast 送信
     //   - run(syncAll:toEach:)— ローカル実行 + 複数 Peer へ unicast 送信
-    //   - run(transforming:)  — ローカル実行 + Peer ごとに変換して unicast 送信
+    //   - run(transforming:)  — 非推奨。座標は共有空間で送り run(syncAll:) を使う
 
     // MARK: BroadcastRequest
 
@@ -347,6 +364,7 @@ public class RPCModel {
     ///     )
     /// }
     /// ```
+    @available(*, deprecated, message: "座標は共有空間で送り、run(syncAll:) で broadcast してください。CoordinateTransforms.sharedMatrix(fromDisplay:) で変換し、受け取った側は SharedSpaceRoot の子に置きます")
     @discardableResult
     public func run(
         transforming target: RPCUnicastMultiTarget = .all,
@@ -376,6 +394,7 @@ public class RPCModel {
     ///     coordinateTransforms.affineMatrix(for: peerId)
     /// }
     /// ```
+    @available(*, deprecated, message: "座標は共有空間で送り、run(syncAll:) で broadcast してください。CoordinateTransforms.sharedMatrix(fromDisplay:) で変換し、受け取った側は SharedSpaceRoot の子に置きます")
     @discardableResult
     public func run<E: RPCEntity>(
         transforming target: RPCUnicastMultiTarget = .all,
@@ -407,6 +426,7 @@ public class RPCModel {
     /// rpcModel.affineMatrixProvider = { peerId in coordinateTransforms.affineMatrix(for: peerId) }
     /// rpcModel.run(transforming: .all, ObjectEntity.self, .move(.init(matrix: m)))
     /// ```
+    @available(*, deprecated, message: "座標は共有空間で送り、run(syncAll:) で broadcast してください。CoordinateTransforms.sharedMatrix(fromDisplay:) で変換し、受け取った側は SharedSpaceRoot の子に置きます")
     @discardableResult
     public func run<E: RPCEntity>(
         transforming target: RPCUnicastMultiTarget = .all,
@@ -414,7 +434,7 @@ public class RPCModel {
         _ method: E.UnicastMethod,
         delivery: RPCDelivery = .reliable
     ) -> [RPCResult] where E.UnicastMethod: RPCTransformableUnicastMethod {
-        guard let provider = affineMatrixProvider else {
+        guard let provider = transformingMatrixProvider else {
             return [.failure(RPCError("affineMatrixProvider が未設定です。rpcModel.affineMatrixProvider を先にセットしてください。"))]
         }
         return run(transforming: target, entityType, method, delivery: delivery, affineMatrixFor: provider)

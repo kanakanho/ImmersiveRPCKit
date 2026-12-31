@@ -33,7 +33,7 @@ public struct TransformationMatrixPreparationView: View {
                 case .initial:
                     InitialView(rpcModel: rpcModel)
                 case .selecting:
-                    SelectingPeerView(rpcModel: rpcModel)
+                    SelectingPeerView(rpcModel: rpcModel, coordinateTransforms: coordinateTransforms)
                 case .getTransformMatrixHost:
                     GetTransformMatrixHostView(rpcModel: rpcModel, coordinateTransforms: coordinateTransforms)
                 case .getTransformMatrixClient:
@@ -47,9 +47,7 @@ public struct TransformationMatrixPreparationView: View {
             Spacer()
         }
         .onAppear {
-            rpcModel.affineMatrixProvider = { [weak coordinateTransforms] peerId in
-                return coordinateTransforms?.affineMatrixs[peerId]
-            }
+            coordinateTransforms.connect(to: rpcModel)
             _ = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: rpcModel.peerWrapper.mine.id))))
         }
     }

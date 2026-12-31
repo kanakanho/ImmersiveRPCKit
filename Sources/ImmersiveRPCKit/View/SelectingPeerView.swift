@@ -9,11 +9,13 @@ import SwiftUI
 
 struct SelectingPeerView: View {
     private var rpcModel: RPCModel
+    private var coordinateTransforms: CoordinateTransforms
     @State var peerIDHash: Int!
     @State private var errorMessage: String = ""
 
-    init(rpcModel: RPCModel) {
+    init(rpcModel: RPCModel, coordinateTransforms: CoordinateTransforms) {
         self.rpcModel = rpcModel
+        self.coordinateTransforms = coordinateTransforms
     }
 
     var body: some View {
@@ -54,6 +56,11 @@ struct SelectingPeerView: View {
                 errorMessage = e.message
                 return
             }
+            // 指合わせ開始時点の自分の共有空間を相手に知らせる（完了時に両端末が同じ判断をするため）
+            if case .failure(let e) = coordinateTransforms.announceAlignmentSpace(via: rpcModel) {
+                errorMessage = e.message
+                return
+            }
 
             // hash値が大きい方をホストとする
             let nextState: CoordinateTransforms.CoordinateSession.PreparationState = rpcModel.peerWrapper.mine.id > peerIDHash ? .getTransformMatrixHost : .getTransformMatrixClient
@@ -82,6 +89,7 @@ struct SelectingPeerView: View {
             receiveExchangeDataWrapper: receive,
             peerWrapper: peers,
             entities: [RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)]
-        )
+        ),
+        coordinateTransforms: coordinateTransforms
     )
 }

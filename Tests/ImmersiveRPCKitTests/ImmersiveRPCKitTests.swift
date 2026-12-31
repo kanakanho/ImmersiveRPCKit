@@ -885,6 +885,7 @@ struct ImmersiveRPCKitAllTests {
             transforms.session.isMyPeerInitialized = true
             transforms.session.isOtherPeerInitialized = true
             transforms.session.affineMatrixAtoB = simd_float4x4(pos: .init(1, 2, 3))
+            transforms.alignmentSpaces[200] = .unaligned
 
             let result = transforms.setAffineMatrix()
 
@@ -899,6 +900,7 @@ struct ImmersiveRPCKitAllTests {
             transforms.session.isMyPeerInitialized = true
             transforms.session.isOtherPeerInitialized = true
             transforms.session.affineMatrixBtoA = simd_float4x4(pos: .init(4, 5, 6))
+            transforms.alignmentSpaces[200] = .unaligned
 
             let result = transforms.setAffineMatrix()
 

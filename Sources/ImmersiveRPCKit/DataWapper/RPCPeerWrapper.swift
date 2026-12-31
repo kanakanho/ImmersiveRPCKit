@@ -65,7 +65,7 @@ public class RPCPeerWrapper {
         }
     }
 
-    /// `standby` が変わったときに呼ばれる処理（`HybridTransport` で使う）
+    /// `standby` が変わったときに呼ばれる処理（`HybridTransport` や共有空間の公開で使う）
     @ObservationIgnored private var standbyObservers: [() -> Void] = []
     /// 中継サーバーごとの再接続用トークン（同じ自端末を表すラッパー同士で共有する）
     @ObservationIgnored let resumeTokens: ResumeTokenStore

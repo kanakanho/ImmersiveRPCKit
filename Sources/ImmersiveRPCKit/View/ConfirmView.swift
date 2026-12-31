@@ -61,7 +61,11 @@ struct ConfirmView: View {
             return
         }
 
-        _ = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.setAffineMatrix))
+        let setAffineMatrixRPCResult = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.setAffineMatrix))
+        if case .failure(let e) = setAffineMatrixRPCResult {
+            errorMessage = e.message
+            return
+        }
 
         let setStateRPCResult = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.setState(.init(state: .prepared))))
         if case .failure(let e) = setStateRPCResult {

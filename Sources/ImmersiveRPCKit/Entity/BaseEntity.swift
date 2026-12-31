@@ -280,6 +280,7 @@ public enum RPCUnicastMultiTarget: Sendable {
 ///     }
 /// }
 /// ```
+@available(*, deprecated, message: "座標は共有空間で送ってください。CoordinateTransforms.sharedMatrix(fromDisplay:) と SharedSpaceRoot を使います")
 public protocol RPCTransformableUnicastMethod: RPCUnicastMethod {
     /// アフィン行列を適用した変換済みメソッドを返す（pure function）
     func applying(affineMatrix: simd_float4x4) -> Self
