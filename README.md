@@ -169,6 +169,8 @@ struct MyApp: App {
         let kind: RPCTransportKind = .multipeer(serviceType: "MyApp")
         // インターネット経由の場合:
         // let kind: RPCTransportKind = .webSocket(url: URL(string: "wss://example.com/rpc")!, room: "my-room")
+        // 両方を同時に使う場合（前にあるものが優先）:
+        // let kind: RPCTransportKind = .hybrid([.multipeer(serviceType: "MyApp"), .webSocket(url: serverURL, room: "my-room")])
 
         transport = kind.makeTransport(
             sendExchangeDataWrapper: sendWrapper,
@@ -213,11 +215,11 @@ struct ContentView: View {
 }
 ```
 
-| メソッド       | `PeerManager`（MultipeerConnectivity）             | `WebSocketPeerManager`                       |
-| -------------- | -------------------------------------------------- | -------------------------------------------- |
-| `start()`      | Advertise と Browse を始め、近くの Peer と自動接続 | 中継サーバーに接続して `room` に参加         |
-| `stop()`       | Advertise と Browse を止める（接続は維持）         | サーバーとの接続を閉じる                     |
-| `disconnect()` | Advertise と Browse を止め、すべての Peer との接続を切り、`standby` を空にする | サーバーとの接続を閉じ、`standby` を空にする |
+| メソッド       | `PeerManager`（MultipeerConnectivity）             | `WebSocketPeerManager`                       | `HybridTransport`        |
+| -------------- | -------------------------------------------------- | -------------------------------------------- | ------------------------ |
+| `start()`      | Advertise と Browse を始め、近くの Peer と自動接続 | 中継サーバーに接続して `room` に参加         | すべての経路で `start()` |
+| `stop()`       | Advertise と Browse を止める（接続は維持）         | サーバーとの接続を閉じる                     | すべての経路で `stop()`  |
+| `disconnect()` | Advertise と Browse を止め、すべての Peer との接続を切り、`standby` を空にする | サーバーとの接続を閉じ、`standby` を空にする | すべての経路で `disconnect()` |
 
 `WebSocketPeerManager` は切断されると自動で再接続します。接続状態は `state`（`.disconnected` / `.connecting` / `.connected`）で確認できます。
 
@@ -241,6 +243,32 @@ func switchTransport(to kind: RPCTransportKind) {
 
 > [!NOTE]
 > Peer の ID（`RPCPeer.id`）は端末の UUID から計算されるので、どのトランスポートでも同じ値になります。
+
+#### ローカルとインターネット経由を同時に使う
+
+`.hybrid([...])`（`HybridTransport`）を使うと、近くの端末とは MultipeerConnectivity で、離れた端末とは WebSocket で、同時に通信できます。
+
+```swift
+transport = RPCTransportKind.hybrid([
+    .multipeer(serviceType: "MyApp"),                                   // 優先
+    .webSocket(url: URL(string: "wss://example.com/rpc")!, room: "lab"),
+]).makeTransport(
+    sendExchangeDataWrapper: sendWrapper,
+    receiveExchangeDataWrapper: receiveWrapper,
+    peerWrapper: peerWrapper
+)
+transport.start()
+```
+
+- 各経路で見つかった端末は `peerWrapper.standby` に 1 件ずつまとまります。同じ端末が両方の経路で見えていても重複しません
+- unicast は、宛先が見えている経路のうち配列の前にあるもの（上の例では MC）で送ります。MC が切れても WebSocket で見えていれば、そちらで届きます
+- broadcast は、各端末に 1 回だけ届くように経路を振り分けます
+- どの経路で送るかは `hybrid.route(for: peerId)?.kind` で確認できます。経路ごとに止めたい場合は `hybrid.routes[i].transport.stop()` を呼びます
+
+> [!NOTE] **MC が切れて WebSocket に切り替わるとき**  
+> Peer ID は経路に関係なく同じなので、指合わせの結果はそのまま使えます。相手が WebSocket でも見えていれば、`standby` から消えることもありません。
+> ただし、MC が切断を検知するまでの数秒間に MC へ送ったメッセージは失われることがあります。また、切り替わりの前後でメッセージの届く順番が入れ替わることがあります。
+> 位置の更新のように上書きされるデータは問題になりにくいですが、一度きりの操作は届いたことを確認する仕組みをアプリ側で用意してください。
 
 > [!TIP] **独自のトランスポートを使う場合**  
 > `RPCTransport` に準拠したクラスを作り、`sendWrapper` に書き込まれたデータを他端末へ送り、受け取ったデータを `receiveWrapper` に流し、接続中の Peer を `peerWrapper.standby` に反映すれば、`RPCModel` からそのまま使えます。

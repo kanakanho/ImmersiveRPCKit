@@ -233,3 +233,183 @@ extension ImmersiveRPCKitAllTests {
         }
     }
 }
+
+// MARK: - HybridTransport
+
+/// 何もしないトランスポート（HybridTransport の振り分けだけを検証するため）
+@MainActor
+final class FakeTransport: RPCTransport {
+    var startCount = 0
+    var stopCount = 0
+    var disconnectCount = 0
+    let peers: RPCPeerWrapper
+    init(peers: RPCPeerWrapper) { self.peers = peers }
+    func start() { startCount += 1 }
+    func stop() { stopCount += 1 }
+    func disconnect() {
+        disconnectCount += 1
+        peers.removeAll()
+    }
+}
+
+extension ImmersiveRPCKitAllTests {
+
+    @Suite @MainActor struct HybridTransportTests {
+        let send = ExchangeDataWrapper()
+        let receive = ExchangeDataWrapper()
+        let peers = RPCPeerWrapper()
+        let hybrid: HybridTransport
+        let a = RPCPeer(key: "A")
+        let b = RPCPeer(key: "B")
+        let c = RPCPeer(key: "C")
+
+        init() {
+            hybrid = HybridTransport(
+                kinds: [.multipeer(), .webSocket(url: URL(string: "ws://example.invalid")!)],
+                sendExchangeDataWrapper: send,
+                receiveExchangeDataWrapper: receive,
+                peerWrapper: peers,
+                makeTransport: { _, _, _, routePeers in FakeTransport(peers: routePeers) }
+            )
+        }
+
+        var local: HybridTransport.Route { hybrid.routes[0] }
+        var remote: HybridTransport.Route { hybrid.routes[1] }
+
+        @Test func routesShareMyIdentity() {
+            #expect(local.peers.mine == peers.mine)
+            #expect(remote.peers.mine == peers.mine)
+        }
+
+        @Test func standbyIsMergedWithoutDuplicates() {
+            local.peers.add(a)
+            local.peers.add(b)
+            remote.peers.add(b)
+            remote.peers.add(c)
+            #expect(peers.standby.map(\.key) == ["A", "B", "C"])
+
+            // 片方の経路から消えても、もう片方で見えていれば残る
+            local.peers.remove(b)
+            #expect(peers.standby.map(\.key) == ["A", "B", "C"])
+            remote.peers.remove(b)
+            #expect(peers.standby.map(\.key) == ["A", "C"])
+        }
+
+        @Test func unicastUsesHigherPriorityRoute() async throws {
+            local.peers.add(b)
+            remote.peers.add(b)
+            remote.peers.add(c)
+
+            send.setData(Data("to-b".utf8), to: b.id)
+            send.setData(Data("to-c".utf8), to: c.id)
+            let viaLocal = try #require(await nextValue(from: local.send, timeout: .milliseconds(500)))
+            #expect(viaLocal.peerId == b.id)
+            #expect(hybrid.route(for: b.id)?.kind == .multipeer())
+
+            // リモート経路に最初に届くのが C 宛てなら、B 宛てはリモートに流れていない
+            let viaRemote = try #require(await nextValue(from: remote.send, timeout: .milliseconds(500)))
+            #expect(viaRemote.peerId == c.id)
+            #expect(String(decoding: viaRemote.data, as: UTF8.self) == "to-c")
+            #expect(hybrid.route(for: c.id)?.kind == .webSocket(url: URL(string: "ws://example.invalid")!))
+        }
+
+        @Test func broadcastReachesEachPeerOnce() async throws {
+            local.peers.add(a)
+            local.peers.add(b)
+            remote.peers.add(b)
+            remote.peers.add(c)
+
+            send.setData(Data("all".utf8))
+            // ローカルは全員へ broadcast、リモートはローカルで届かない C にだけ unicast
+            let viaLocal = try #require(await nextValue(from: local.send, timeout: .milliseconds(500)))
+            #expect(viaLocal.peerId == 0)
+            let viaRemote = try #require(await nextValue(from: remote.send, timeout: .milliseconds(500)))
+            #expect(viaRemote.peerId == c.id)
+            #expect(await nextValue(from: remote.send) == nil)
+        }
+
+        @Test func receivedDataFromAnyRouteIsForwarded() async throws {
+            remote.receive.setData(Data("hello".utf8))
+            let received = try #require(await nextValue(from: receive, timeout: .milliseconds(500)))
+            #expect(String(decoding: received.data, as: UTF8.self) == "hello")
+        }
+
+        @Test func lifecycleIsForwardedToEveryRoute() throws {
+            local.peers.add(a)
+            remote.peers.add(c)
+            hybrid.start()
+            hybrid.stop()
+            hybrid.disconnect()
+            for route in hybrid.routes {
+                let fake = try #require(route.transport as? FakeTransport)
+                #expect(fake.startCount == 1)
+                #expect(fake.stopCount == 1)
+                #expect(fake.disconnectCount == 1)
+            }
+            #expect(peers.standby.isEmpty)
+        }
+    }
+
+    /// 2 つの room を別経路とみなして、HybridTransport を中継サーバー経由で動かす
+    @Suite(.enabled(if: ProcessInfo.processInfo.environment["RELAY_URL"] != nil))
+    @MainActor struct HybridTransportIntegrationTests {
+        @MainActor final class Device {
+            let handler = MockHandler()
+            let peers = RPCPeerWrapper()
+            let model: RPCModel
+            let transport: any RPCTransport
+
+            init(_ kind: RPCTransportKind) {
+                let send = ExchangeDataWrapper()
+                let receive = ExchangeDataWrapper()
+                model = RPCModel(
+                    sendExchangeDataWrapper: send,
+                    receiveExchangeDataWrapper: receive,
+                    peerWrapper: peers,
+                    entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
+                )
+                transport = kind.makeTransport(
+                    sendExchangeDataWrapper: send, receiveExchangeDataWrapper: receive, peerWrapper: peers)
+            }
+        }
+
+        func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + timeout
+            while ContinuousClock.now < deadline {
+                if condition() { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return condition()
+        }
+
+        @Test func mixedRoutesDeliverOncePerPeer() async throws {
+            let url = try #require(URL(string: ProcessInfo.processInfo.environment["RELAY_URL"] ?? ""))
+            let id = UUID().uuidString
+            let roomX = RPCTransportKind.webSocket(url: url, room: "x-\(id)")
+            let roomY = RPCTransportKind.webSocket(url: url, room: "y-\(id)")
+
+            let hub = Device(.hybrid([roomX, roomY]))  // 両方の経路を持つ
+            let onlyX = Device(roomX)
+            let onlyY = Device(roomY)
+            let both = Device(.hybrid([roomX, roomY]))  // hub からは 2 経路で見える
+            for device in [hub, onlyX, onlyY, both] { device.transport.start() }
+
+            let expected = Set([onlyX, onlyY, both].map(\.peers.mine.key))
+            #expect(await waitUntil { Set(hub.peers.standby.map(\.key)) == expected })
+            #expect(hub.peers.standby.count == 3)
+
+            hub.model.run(syncAll: MockEntity.request(.ping(.init(message: "hi"))))
+            #expect(await waitUntil { [onlyX, onlyY, both].allSatisfy { $0.handler.broadcastMessages == ["hi"] } })
+            // 重複して届かないことを確認するため少し待つ
+            try await Task.sleep(for: .milliseconds(300))
+            #expect([onlyX, onlyY, both].allSatisfy { $0.handler.broadcastMessages == ["hi"] })
+
+            // 片方からの unicast も届く
+            onlyY.model.run(remoteOnly: MockEntity.request(.setValue(.init(value: 7)), to: hub.peers.mine.id))
+            #expect(await waitUntil { hub.handler.unicastValues == [7] })
+
+            for device in [hub, onlyX, onlyY, both] { device.transport.disconnect() }
+            #expect(hub.peers.standby.isEmpty)
+        }
+    }
+}

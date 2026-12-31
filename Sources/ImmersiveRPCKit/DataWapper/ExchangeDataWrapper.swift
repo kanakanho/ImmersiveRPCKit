@@ -40,6 +40,10 @@ public final class ExchangeDataWrapper: Sendable {
         continuation.finish()
     }
 
+    public func send(_ exchangeData: ExchangeData) {
+        continuation.yield(exchangeData)
+    }
+
     /// 全 Peer へ送るデータ（または受信したデータ）を流す
     public func setData(_ data: Data) {
         continuation.yield(ExchangeData(data: data, peerId: 0))

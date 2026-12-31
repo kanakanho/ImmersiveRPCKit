@@ -59,16 +59,34 @@ public class RPCPeerWrapper {
     /// 自身の Peer
     public var mine: RPCPeer
     /// 通信可能な Peer
-    public var standby: [RPCPeer] = []
+    public var standby: [RPCPeer] = [] {
+        didSet {
+            for observer in standbyObservers { observer() }
+        }
+    }
 
+    /// `standby` が変わったときに呼ばれる処理（`HybridTransport` で使う）
+    @ObservationIgnored private var standbyObservers: [() -> Void] = []
     /// 中継サーバーごとの再接続用トークン（同じ自端末を表すラッパー同士で共有する）
     @ObservationIgnored let resumeTokens: ResumeTokenStore
+
+    /// `standby` が変わるたびに `handler` を呼ぶ
+    func addStandbyObserver(_ handler: @escaping () -> Void) {
+        standbyObservers.append(handler)
+    }
 
     /// - Parameter displayName: 表示名。省略時は UUID 文字列（MultipeerConnectivity では常に UUID 文字列が使われます）
     public init(displayName: String? = nil) {
         self.myId = UUID()
         self.mine = RPCPeer(key: myId.uuidString, displayName: displayName)
         self.resumeTokens = ResumeTokenStore()
+    }
+
+    /// `other` と同じ自端末の情報を持ち、`standby` は空のラッパーを作る
+    init(sharingIdentityWith other: RPCPeerWrapper) {
+        self.myId = other.myId
+        self.mine = other.mine
+        self.resumeTokens = other.resumeTokens
     }
 
     /// 同じ key を名乗るだけの別の端末を作る（再接続用トークンは共有しない。テスト用）

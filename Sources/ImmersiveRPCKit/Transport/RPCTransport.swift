@@ -15,6 +15,7 @@ import Foundation
 ///
 /// - `PeerManager`: MultipeerConnectivity（同じローカルネットワーク内の端末同士で直接通信）
 /// - `WebSocketPeerManager`: WebSocket（中継サーバー経由でインターネット越しに通信）
+/// - `HybridTransport`: 上の複数を同時に使い、Peer ごとに経路を選ぶ
 @available(visionOS 26.0, *)
 @MainActor
 public protocol RPCTransport: AnyObject {
@@ -46,6 +47,14 @@ public enum RPCTransportKind: Sendable, Equatable {
     ///   - room: 同じ `room` に参加した端末同士だけが通信します
     ///   - authToken: サーバーが参加を認証する場合に送る値（`RELAY_AUTH_TOKEN` など）
     case webSocket(url: URL, room: String = "default", authToken: String? = nil)
+    /// 複数のトランスポートを同時に使う（`HybridTransport`）
+    ///
+    /// 配列の前にあるものほど優先されます。同じ端末に複数の経路で届く場合は、先にある経路で送ります。
+    ///
+    /// ```swift
+    /// .hybrid([.multipeer(serviceType: "MyApp"), .webSocket(url: serverURL, room: "lab")])
+    /// ```
+    case hybrid([RPCTransportKind])
 }
 
 @available(visionOS 26.0, *)
@@ -82,6 +91,13 @@ extension RPCTransportKind {
                 receiveExchangeDataWrapper: receiveExchangeDataWrapper,
                 peerWrapper: peerWrapper,
                 authToken: authToken
+            )
+        case .hybrid(let kinds):
+            return HybridTransport(
+                kinds: kinds,
+                sendExchangeDataWrapper: sendExchangeDataWrapper,
+                receiveExchangeDataWrapper: receiveExchangeDataWrapper,
+                peerWrapper: peerWrapper
             )
         }
     }
