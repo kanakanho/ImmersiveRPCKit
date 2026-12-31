@@ -9,7 +9,21 @@ import Foundation
 
 public struct ExchangeData: Sendable {
     public var data: Data
-    public var mcPeerId: Int
+    /// Peer の ID（`RPCPeer.id`）
+    ///
+    /// 送信するデータでは送信先。0 は全 Peer への broadcast
+    public var peerId: Int
+
+    public init(data: Data, peerId: Int) {
+        self.data = data
+        self.peerId = peerId
+    }
+
+    @available(*, deprecated, renamed: "peerId")
+    public var mcPeerId: Int {
+        get { peerId }
+        set { peerId = newValue }
+    }
 }
 
 /// 送受信データの AsyncStream ラッパー
@@ -26,11 +40,13 @@ public final class ExchangeDataWrapper: Sendable {
         continuation.finish()
     }
 
+    /// 全 Peer へ送るデータ（または受信したデータ）を流す
     public func setData(_ data: Data) {
-        continuation.yield(ExchangeData(data: data, mcPeerId: 0))
+        continuation.yield(ExchangeData(data: data, peerId: 0))
     }
 
-    public func setData(_ data: Data, to mcPeerId: Int) {
-        continuation.yield(ExchangeData(data: data, mcPeerId: mcPeerId))
+    /// 指定した Peer へ送るデータを流す
+    public func setData(_ data: Data, to peerId: Int) {
+        continuation.yield(ExchangeData(data: data, peerId: peerId))
     }
 }

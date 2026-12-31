@@ -221,7 +221,7 @@ extension RPCEntity {
 ///
 /// 1 Peer への送信は `run(remoteOnly:)` / `run(remoteOnly:to:)` を使ってください。
 public enum RPCUnicastMultiTarget: Sendable {
-    /// `mcPeerIDUUIDWrapper.standby` の全 Peer へそれぞれ unicast
+    /// `peerWrapper.standby` の全 Peer へそれぞれ unicast
     case all
     /// 特定の 1 Peer へ unicast（`transforming` での絞り込み等に使用）
     case peer(Int)

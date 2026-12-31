@@ -22,8 +22,8 @@ struct SelectingPeerView: View {
             Divider()
             Picker("", selection: $peerIDHash) {
                 Text("選ぶ").tag(nil as Int?)
-                ForEach(rpcModel.mcPeerIDUUIDWrapper.standby, id: \.hash) { peerId in
-                    Text(String(peerId.displayName)).tag(peerId.hash)
+                ForEach(rpcModel.peerWrapper.standby, id: \.id) { peerId in
+                    Text(String(peerId.displayName)).tag(peerId.id)
                 }
             }
             Spacer()
@@ -56,7 +56,7 @@ struct SelectingPeerView: View {
             }
 
             // hash値が大きい方をホストとする
-            let nextState: CoordinateTransforms.CoordinateSession.PreparationState = rpcModel.mcPeerIDUUIDWrapper.mine.hash > peerIDHash ? .getTransformMatrixHost : .getTransformMatrixClient
+            let nextState: CoordinateTransforms.CoordinateSession.PreparationState = rpcModel.peerWrapper.mine.id > peerIDHash ? .getTransformMatrixHost : .getTransformMatrixClient
             // 次の画面に遷移する
             let setStateRPCResult = rpcModel.run(localOnly: CoordinateTransformEntity.localRequest(.setState(.init(state: nextState))))
             if case .failure(let e) = setStateRPCResult {
@@ -73,14 +73,14 @@ struct SelectingPeerView: View {
 #Preview {
     let send = ExchangeDataWrapper()
     let receive = ExchangeDataWrapper()
-    let peers = MCPeerIDUUIDWrapper()
+    let peers = RPCPeerWrapper()
     let coordinateTransforms = CoordinateTransforms()
 
     SelectingPeerView(
         rpcModel: RPCModel(
             sendExchangeDataWrapper: send,
             receiveExchangeDataWrapper: receive,
-            mcPeerIDUUIDWrapper: peers,
+            peerWrapper: peers,
             entities: [RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)]
         )
     )

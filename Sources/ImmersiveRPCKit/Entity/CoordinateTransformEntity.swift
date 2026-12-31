@@ -6,7 +6,7 @@
 //
 
 import Foundation
-import MultipeerConnectivity
+import Observation
 import simd
 
 @available(visionOS 26.0, *)
