@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import MultipeerConnectivity
 import simd
 
 @testable import ImmersiveRPCKit

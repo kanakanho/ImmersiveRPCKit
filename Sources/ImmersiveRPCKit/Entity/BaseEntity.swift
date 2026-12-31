@@ -134,6 +134,19 @@ public struct RPCBroadcastRequest {
     let entityCodingKey: String
     /// 型消去済みメソッド（エンコード・実行用）
     let method: AnyRPCMethod
+    /// 送信の信頼性
+    public internal(set) var delivery: RPCDelivery = .reliable
+
+    /// 送信の信頼性を変えたリクエストを返す
+    ///
+    /// ```swift
+    /// rpcModel.run(syncAll: HandEntity.request(.update(pose)).delivery(.unreliable))
+    /// ```
+    public func delivery(_ delivery: RPCDelivery) -> Self {
+        var copy = self
+        copy.delivery = delivery
+        return copy
+    }
 }
 
 // MARK: - RPCLocalRequest
@@ -163,6 +176,33 @@ public struct RPCUnicastRequest {
     let method: AnyRPCMethod
     /// 送信先 Peer ID
     let targetPeerId: Int
+    /// 送信の信頼性
+    public internal(set) var delivery: RPCDelivery = .reliable
+
+    /// 送信の信頼性を変えたリクエストを返す
+    public func delivery(_ delivery: RPCDelivery) -> Self {
+        var copy = self
+        copy.delivery = delivery
+        return copy
+    }
+
+    /// 送信先だけを変えたリクエストを返す
+    func sending(to peerId: Int) -> Self {
+        RPCUnicastRequest(
+            entityCodingKey: entityCodingKey, method: method, targetPeerId: peerId, delivery: delivery)
+    }
+}
+
+// MARK: - RPCContext
+
+/// 実行中の RPC についての情報
+public enum RPCContext {
+    /// 受信した RPC を実行している間だけ入る、送信元の Peer ID
+    ///
+    /// トランスポートが確認した送信元です（MultipeerConnectivity の接続相手、中継サーバーが付けた Peer ID）。
+    /// 自端末で実行している間（`run(localOnly:)` など）は `nil` です。
+    /// 引数に入っている Peer ID は送信者が自由に書けるので、送信元の判断にはこちらを使ってください。
+    @TaskLocal public static var senderPeerId: Int?
 }
 
 // MARK: - RPCEntity factory helpers
@@ -221,7 +261,7 @@ extension RPCEntity {
 ///
 /// 1 Peer への送信は `run(remoteOnly:)` / `run(remoteOnly:to:)` を使ってください。
 public enum RPCUnicastMultiTarget: Sendable {
-    /// `mcPeerIDUUIDWrapper.standby` の全 Peer へそれぞれ unicast
+    /// `peerWrapper.standby` の全 Peer へそれぞれ unicast
     case all
     /// 特定の 1 Peer へ unicast（`transforming` での絞り込み等に使用）
     case peer(Int)
@@ -252,6 +292,7 @@ public enum RPCUnicastMultiTarget: Sendable {
 ///     }
 /// }
 /// ```
+@available(*, deprecated, message: "座標は共有空間で送ってください。CoordinateTransforms.sharedMatrix(fromDisplay:) と SharedSpaceRoot を使います")
 public protocol RPCTransformableUnicastMethod: RPCUnicastMethod {
     /// アフィン行列を適用した変換済みメソッドを返す（pure function）
     func applying(affineMatrix: simd_float4x4) -> Self

@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import MultipeerConnectivity
 import OSLog
 import Observation
 import simd
@@ -95,7 +94,7 @@ extension RequestSchema: Decodable {
 /// let rpcModel = RPCModel(
 ///     sendExchangeDataWrapper: send,
 ///     receiveExchangeDataWrapper: receive,
-///     mcPeerIDUUIDWrapper: peerWrapper,
+///     peerWrapper: peerWrapper,
 ///     entities: [
 ///         RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)
 ///     ]
@@ -115,7 +114,13 @@ public class RPCModel {
     /// この RPCModel 専用のレジストリインスタンス。
     let methodRegistry = MethodRegistry()
 
-    public var mcPeerIDUUIDWrapper = MCPeerIDUUIDWrapper()
+    public var peerWrapper = RPCPeerWrapper()
+
+    @available(*, deprecated, renamed: "peerWrapper")
+    public var mcPeerIDUUIDWrapper: RPCPeerWrapper {
+        get { peerWrapper }
+        set { peerWrapper = newValue }
+    }
 
     /// `run(transforming:_:)` で使用するアフィン行列のプロバイダ
     ///
@@ -126,7 +131,13 @@ public class RPCModel {
     ///     coordinateTransforms.affineMatrixs[peerId]
     /// }
     /// ```
-    public var affineMatrixProvider: ((Int) -> simd_float4x4?)?
+    @available(*, deprecated, message: "座標は共有空間で送ってください。CoordinateTransforms.sharedMatrix(fromDisplay:) と SharedSpaceRoot を使います")
+    public var affineMatrixProvider: ((Int) -> simd_float4x4?)? {
+        get { transformingMatrixProvider }
+        set { transformingMatrixProvider = newValue }
+    }
+    /// `affineMatrixProvider` の中身（ライブラリ内から非推奨の警告なしに設定するため）
+    @ObservationIgnored var transformingMatrixProvider: ((Int) -> simd_float4x4?)?
 
     private let jsonDecoder = JSONDecoder()
     private let jsonEncoder = JSONEncoder()
@@ -135,22 +146,33 @@ public class RPCModel {
     @ObservationIgnored
     private var receiveStreamTask: Task<Void, Never>?
 
+    /// 受信したリクエストを処理するアクター（`init` の `isolation`）
+    @ObservationIgnored
+    let isolation: (any Actor)?
+
+    /// MainActor 上で受信したリクエストを処理するか
+    var isMainActorIsolated: Bool {
+        guard let isolation else { return false }
+        return isolation === MainActor.shared
+    }
+
     /// - Parameters:
     ///   - sendExchangeDataWrapper: 送信用ラッパー
     ///   - receiveExchangeDataWrapper: 受信用ラッパー
-    ///   - mcPeerIDUUIDWrapper: Peer ID 管理ラッパー
+    ///   - peerWrapper: Peer 管理ラッパー
     ///   - entities: 利用する Entity の登録エントリ（`RPCEntityRegistration<E>(handler:)` で生成）
     ///   - isolation: 受信したリクエストを処理するアクター。省略時は呼び出し元のアクター
     public init(
         sendExchangeDataWrapper: ExchangeDataWrapper,
         receiveExchangeDataWrapper: ExchangeDataWrapper,
-        mcPeerIDUUIDWrapper: MCPeerIDUUIDWrapper,
+        peerWrapper: RPCPeerWrapper,
         entities: [any RPCEntityRegistrable] = [],
         isolation: isolated (any Actor)? = #isolation
     ) {
         self.sendExchangeDataWrapper = sendExchangeDataWrapper
         self.receiveExchangeDataWrapper = receiveExchangeDataWrapper
-        self.mcPeerIDUUIDWrapper = mcPeerIDUUIDWrapper
+        self.peerWrapper = peerWrapper
+        self.isolation = isolation
 
         jsonDecoder.userInfo[.methodRegistry] = methodRegistry
 
@@ -181,6 +203,23 @@ public class RPCModel {
         }
     }
 
+    @available(*, deprecated, renamed: "init(sendExchangeDataWrapper:receiveExchangeDataWrapper:peerWrapper:entities:isolation:)")
+    public convenience init(
+        sendExchangeDataWrapper: ExchangeDataWrapper,
+        receiveExchangeDataWrapper: ExchangeDataWrapper,
+        mcPeerIDUUIDWrapper: RPCPeerWrapper,
+        entities: [any RPCEntityRegistrable] = [],
+        isolation: isolated (any Actor)? = #isolation
+    ) {
+        self.init(
+            sendExchangeDataWrapper: sendExchangeDataWrapper,
+            receiveExchangeDataWrapper: receiveExchangeDataWrapper,
+            peerWrapper: mcPeerIDUUIDWrapper,
+            entities: entities,
+            isolation: isolation
+        )
+    }
+
     deinit {
         receiveStreamTask?.cancel()
     }
@@ -188,6 +227,13 @@ public class RPCModel {
     func receiveExchangeDataDidChange(_ exchangeData: ExchangeData) {
         guard let request = try? jsonDecoder.decode(RequestSchema.self, from: exchangeData.data) else {
             print("[ImmersiveRPCKit] Failed to decode request")
+            return
+        }
+        // トランスポートが送信元を確認できた場合、名乗った Peer ID と違うものは捨てる（なりすまし対策）
+        // 送信元を確認できないトランスポート（peerId == 0）では、名乗った値をそのまま使う
+        let verifiedSender = exchangeData.peerId
+        if verifiedSender != 0, request.peerId != verifiedSender {
+            print("[ImmersiveRPCKit] Dropped a request: peerId \(request.peerId) does not match the sender \(verifiedSender)")
             return
         }
         _ = receiveRequest(request)
@@ -203,7 +249,7 @@ public class RPCModel {
     //   - run(remoteOnly:toEach:) — 複数 Peer へそれぞれ unicast 送信
     //   - run(sync:)       — ローカル実行 + request.targetPeerId へ unicast 送信
     //   - run(syncAll:toEach:)— ローカル実行 + 複数 Peer へ unicast 送信
-    //   - run(transforming:)  — ローカル実行 + Peer ごとに変換して unicast 送信
+    //   - run(transforming:)  — 非推奨。座標は共有空間で送り run(syncAll:) を使う
 
     // MARK: BroadcastRequest
 
@@ -216,7 +262,7 @@ public class RPCModel {
     /// ```
     @discardableResult
     public func run(syncAll request: RPCBroadcastRequest) -> RPCResult {
-        let localResult = methodRegistry.execute(request.method)
+        let localResult = executeLocally(request.method)
         if case .failure = localResult {
             return localResult
         }
@@ -236,7 +282,7 @@ public class RPCModel {
     @discardableResult
     public func run(localOnly request: RPCLocalRequest) -> RPCResult {
         logRequest(request)
-        return methodRegistry.execute(request.method)
+        return executeLocally(request.method)
     }
 
     /// UnicastMethod を自端末では実行せず、`request.targetPeerId` へのみ送信する
@@ -263,11 +309,7 @@ public class RPCModel {
         -> [RPCResult]
     {
         resolvedPeerIds(for: target).map { peerId in
-            let request = RPCUnicastRequest(
-                entityCodingKey: request.entityCodingKey,
-                method: request.method,
-                targetPeerId: peerId
-            )
+            let request = request.sending(to: peerId)
             logRequest(request)
             return send(request)
         }
@@ -282,7 +324,7 @@ public class RPCModel {
     /// ```
     @discardableResult
     public func run(sync request: RPCUnicastRequest) -> RPCResult {
-        let localResult = methodRegistry.execute(request.method)
+        let localResult = executeLocally(request.method)
         if case .failure = localResult {
             return localResult
         }
@@ -302,16 +344,12 @@ public class RPCModel {
     /// ```
     @discardableResult
     public func run(syncAll request: RPCUnicastRequest, toEach target: RPCUnicastMultiTarget) -> [RPCResult] {
-        let localResult = methodRegistry.execute(request.method)
+        let localResult = executeLocally(request.method)
         if case .failure = localResult {
             return [localResult]
         }
         return resolvedPeerIds(for: target).map { peerId in
-            let request = RPCUnicastRequest(
-                entityCodingKey: request.entityCodingKey,
-                method: request.method,
-                targetPeerId: peerId
-            )
+            let request = request.sending(to: peerId)
             logRequest(request)
             return send(request)
         }
@@ -321,7 +359,7 @@ public class RPCModel {
 
     /// 各 Peer に合わせて手動で変換した UnicastRequest を送信する（クロージャ版）
     ///
-    /// 自端末（`mine.hash`）はローカル実行のみ行われ、送信はされません。
+    /// 自端末（`mine.id`）はローカル実行のみ行われ、送信はされません。
     /// `nil` を返した Peer はスキップされます。
     ///
     /// ```swift
@@ -333,14 +371,15 @@ public class RPCModel {
     ///     )
     /// }
     /// ```
+    @available(*, deprecated, message: "座標は共有空間で送り、run(syncAll:) で broadcast してください。CoordinateTransforms.sharedMatrix(fromDisplay:) で変換し、受け取った側は SharedSpaceRoot の子に置きます")
     @discardableResult
     public func run(
         transforming target: RPCUnicastMultiTarget = .all,
         requestFor: (Int) -> RPCUnicastRequest?
     ) -> [RPCResult] {
-        let myHash = mcPeerIDUUIDWrapper.mine.hash
+        let myHash = peerWrapper.mine.id
         if let localRequest = requestFor(myHash) {
-            let localResult = methodRegistry.execute(localRequest.method)
+            let localResult = executeLocally(localRequest.method)
             if case .failure = localResult {
                 return [localResult]
             }
@@ -362,16 +401,16 @@ public class RPCModel {
     ///     coordinateTransforms.affineMatrix(for: peerId)
     /// }
     /// ```
+    @available(*, deprecated, message: "座標は共有空間で送り、run(syncAll:) で broadcast してください。CoordinateTransforms.sharedMatrix(fromDisplay:) で変換し、受け取った側は SharedSpaceRoot の子に置きます")
     @discardableResult
     public func run<E: RPCEntity>(
         transforming target: RPCUnicastMultiTarget = .all,
         _ entityType: E.Type,
         _ method: E.UnicastMethod,
+        delivery: RPCDelivery = .reliable,
         affineMatrixFor: (Int) -> simd_float4x4?
     ) -> [RPCResult] where E.UnicastMethod: RPCTransformableUnicastMethod {
-        let localResult = methodRegistry.execute(
-            AnyRPCMethod(entityKey: E.codingKey, unicastMethod: method)
-        )
+        let localResult = executeLocally(AnyRPCMethod(entityKey: E.codingKey, unicastMethod: method))
         if case .failure = localResult {
             return [localResult]
         }
@@ -379,7 +418,7 @@ public class RPCModel {
             guard let affine = affineMatrixFor(peerId) else {
                 return .failure(RPCError("Peer \(peerId) のアフィン行列が取得できませんでした。"))
             }
-            let request = E.request(method.applying(affineMatrix: affine), to: peerId)
+            let request = E.request(method.applying(affineMatrix: affine), to: peerId).delivery(delivery)
             logRequest(request)
             return send(request)
         }
@@ -394,24 +433,35 @@ public class RPCModel {
     /// rpcModel.affineMatrixProvider = { peerId in coordinateTransforms.affineMatrix(for: peerId) }
     /// rpcModel.run(transforming: .all, ObjectEntity.self, .move(.init(matrix: m)))
     /// ```
+    @available(*, deprecated, message: "座標は共有空間で送り、run(syncAll:) で broadcast してください。CoordinateTransforms.sharedMatrix(fromDisplay:) で変換し、受け取った側は SharedSpaceRoot の子に置きます")
     @discardableResult
     public func run<E: RPCEntity>(
         transforming target: RPCUnicastMultiTarget = .all,
         _ entityType: E.Type,
-        _ method: E.UnicastMethod
+        _ method: E.UnicastMethod,
+        delivery: RPCDelivery = .reliable
     ) -> [RPCResult] where E.UnicastMethod: RPCTransformableUnicastMethod {
-        guard let provider = affineMatrixProvider else {
+        guard let provider = transformingMatrixProvider else {
             return [.failure(RPCError("affineMatrixProvider が未設定です。rpcModel.affineMatrixProvider を先にセットしてください。"))]
         }
-        return run(transforming: target, entityType, method, affineMatrixFor: provider)
+        return run(transforming: target, entityType, method, delivery: delivery, affineMatrixFor: provider)
     }
 
     // MARK: - run private helpers
 
+    /// 自端末でメソッドを実行する
+    ///
+    /// 受信したリクエストのハンドラの中から呼ばれた場合でも、送信元（`RPCContext.senderPeerId`）は引き継がない。
+    private func executeLocally(_ method: AnyRPCMethod) -> RPCResult {
+        RPCContext.$senderPeerId.withValue(nil) {
+            methodRegistry.execute(method)
+        }
+    }
+
     private func resolvedPeerIds(for target: RPCUnicastMultiTarget) -> [Int] {
         switch target {
         case .all:
-            return mcPeerIDUUIDWrapper.standby.map(\.hash)
+            return peerWrapper.standby.map(\.id)
         case .peer(let id):
             return [id]
         case .peers(let ids):
@@ -425,13 +475,13 @@ public class RPCModel {
     @discardableResult
     func send(_ request: RPCBroadcastRequest) -> RPCResult {
         let schema = RequestSchema(
-            peerId: mcPeerIDUUIDWrapper.mine.hash,
+            peerId: peerWrapper.mine.id,
             method: request.method
         )
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("Failed to encode request"))
         }
-        sendExchangeDataWrapper.setData(requestData)
+        sendExchangeDataWrapper.setData(requestData, delivery: request.delivery)
         return .success(())
     }
 
@@ -439,13 +489,13 @@ public class RPCModel {
     @discardableResult
     func send(_ request: RPCUnicastRequest) -> RPCResult {
         let schema = RequestSchema(
-            peerId: mcPeerIDUUIDWrapper.mine.hash,
+            peerId: peerWrapper.mine.id,
             method: request.method
         )
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("Failed to encode request"))
         }
-        sendExchangeDataWrapper.setData(requestData, to: request.targetPeerId)
+        sendExchangeDataWrapper.setData(requestData, to: request.targetPeerId, delivery: request.delivery)
         return .success(())
     }
 
@@ -455,7 +505,9 @@ public class RPCModel {
     /// - Parameters: request: `RequestSchema`
     /// - Returns: `RPCResult`
     func receiveRequest(_ request: RequestSchema) -> RPCResult {
-        let rpcResult = methodRegistry.execute(request.method)
+        let rpcResult = RPCContext.$senderPeerId.withValue(request.peerId) {
+            methodRegistry.execute(request.method)
+        }
 
         // 内部 Entity（Error）はここで終了（エラーの返送はしない）
         if request.method.entityCodingKey == ErrorEntitiy.codingKey {
@@ -479,7 +531,7 @@ public class RPCModel {
             entityKey: ErrorEntitiy.codingKey,
             unicastMethod: ErrorEntitiy.UnicastMethod.error(.init(errorMessage: message))
         )
-        let schema = RequestSchema(peerId: mcPeerIDUUIDWrapper.mine.hash, method: method)
+        let schema = RequestSchema(peerId: peerWrapper.mine.id, method: method)
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("\"\(message)\" の送信エンコードに失敗しました"))
         }

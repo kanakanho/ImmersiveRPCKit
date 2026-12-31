@@ -31,7 +31,7 @@ struct InitialView: View {
     private func initPeer() {
         // resetPeer で session が作り直されていても、毎回自分の peerId を登録し直す
         let initMyPeerRPCResult = rpcModel.run(
-            localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: rpcModel.mcPeerIDUUIDWrapper.mine.hash))))
+            localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: rpcModel.peerWrapper.mine.id))))
         if case .failure(let e) = initMyPeerRPCResult {
             errorMessage = e.message
             return
@@ -49,14 +49,14 @@ struct InitialView: View {
 #Preview {
     let send = ExchangeDataWrapper()
     let receive = ExchangeDataWrapper()
-    let peers = MCPeerIDUUIDWrapper()
+    let peers = RPCPeerWrapper()
     let coordinateTransforms = CoordinateTransforms()
 
     InitialView(
         rpcModel: RPCModel(
             sendExchangeDataWrapper: send,
             receiveExchangeDataWrapper: receive,
-            mcPeerIDUUIDWrapper: peers,
+            peerWrapper: peers,
             entities: [RPCEntityRegistration<CoordinateTransformEntity>(handler: coordinateTransforms)]
         )
     )

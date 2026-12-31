@@ -7,30 +7,38 @@
 
 @preconcurrency import MultipeerConnectivity
 
+/// MultipeerConnectivity を使ったトランスポート（ローカルネットワーク用）
 @available(visionOS 26.0, *)
 @MainActor
-public class PeerManager: NSObject {
+public class PeerManager: NSObject, RPCTransport {
     private var sendExchangeDataWrapper: ExchangeDataWrapper
     private var receiveExchangeDataWrapper: ExchangeDataWrapper
-    private var mcPeerIDUUIDWrapper: MCPeerIDUUIDWrapper
+    private var peerWrapper: RPCPeerWrapper
     private var sendStreamTask: Task<Void, Never>?
     private let serviceType: String
     public nonisolated let session: MCSession
     private var advertiser: MCNearbyServiceAdvertiser
     private var browser: MCNearbyServiceBrowser
+    /// `RPCPeer.key`（= `MCPeerID.displayName`）から接続中の `MCPeerID` を引く
+    private var mcPeers: [String: MCPeerID] = [:]
+    /// 探索中か（`stop()` / `disconnect()` の後に、切断の通知で探索を再開しないため）
+    private var isDiscovering = false
+    /// 同じ key を名乗る別の端末による乗っ取りを防ぐ
+    private var handshake = PeerHandshake<MCPeerID>()
 
     public init(
         sendExchangeDataWrapper: ExchangeDataWrapper,
         receiveExchangeDataWrapper: ExchangeDataWrapper,
-        mcPeerIDUUIDWrapper: MCPeerIDUUIDWrapper,
+        peerWrapper: RPCPeerWrapper,
         serviceType: String = "ImmersiveRPCKit"
     ) {
         self.sendExchangeDataWrapper = sendExchangeDataWrapper
         self.receiveExchangeDataWrapper = receiveExchangeDataWrapper
-        self.mcPeerIDUUIDWrapper = mcPeerIDUUIDWrapper
+        self.peerWrapper = peerWrapper
         self.serviceType = serviceType
 
-        let peerID = mcPeerIDUUIDWrapper.mine
+        // displayName に key を入れ、受信側で同じ RPCPeer.id を計算できるようにする
+        let peerID = MCPeerID(displayName: peerWrapper.mine.key)
         session = MCSession(peer: peerID, securityIdentity: nil, encryptionPreference: .required)
         advertiser = MCNearbyServiceAdvertiser(peer: peerID, discoveryInfo: nil, serviceType: serviceType)
         browser = MCNearbyServiceBrowser(peer: peerID, serviceType: serviceType)
@@ -44,89 +52,112 @@ public class PeerManager: NSObject {
         startSendStreamListener()
     }
 
+    @available(*, deprecated, renamed: "init(sendExchangeDataWrapper:receiveExchangeDataWrapper:peerWrapper:serviceType:)")
+    public convenience init(
+        sendExchangeDataWrapper: ExchangeDataWrapper,
+        receiveExchangeDataWrapper: ExchangeDataWrapper,
+        mcPeerIDUUIDWrapper: RPCPeerWrapper,
+        serviceType: String = "ImmersiveRPCKit"
+    ) {
+        self.init(
+            sendExchangeDataWrapper: sendExchangeDataWrapper,
+            receiveExchangeDataWrapper: receiveExchangeDataWrapper,
+            peerWrapper: mcPeerIDUUIDWrapper,
+            serviceType: serviceType
+        )
+    }
+
     deinit {
         sendStreamTask?.cancel()
     }
 
     private func startSendStreamListener() {
         sendStreamTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            for await value in self.sendExchangeDataWrapper.stream {
-                if Task.isCancelled {
-                    break
-                }
+            guard let stream = self?.sendExchangeDataWrapper.stream else { return }
+            for await value in stream {
+                guard !Task.isCancelled, let self else { break }
                 self.sendExchangeDataDidChange(value)
             }
         }
     }
 
     func sendExchangeDataDidChange(_ exchangeData: ExchangeData) {
-        if exchangeData.mcPeerId != 0 {
+        if exchangeData.peerId != 0 {
             guard
-                let peerID = mcPeerIDUUIDWrapper.standby.first(where: {
-                    $0.hash == exchangeData.mcPeerId
-                })
+                let peer = peerWrapper.peer(for: exchangeData.peerId),
+                let mcPeerID = mcPeers[peer.key]
             else {
                 print("Error: PeerID not found")
                 return
             }
-            sendRPC(exchangeData.data, to: peerID)
+            sendRPC(exchangeData.data, to: [mcPeerID], delivery: exchangeData.delivery)
         } else {
-            sendRPC(exchangeData.data)
+            sendRPC(exchangeData.data, to: Array(mcPeers.values), delivery: exchangeData.delivery)
         }
     }
 
     public func start() {
+        isDiscovering = true
         advertiser.startAdvertisingPeer()
         browser.startBrowsingForPeers()
     }
 
     public func stop() {
+        isDiscovering = false
         advertiser.stopAdvertisingPeer()
         browser.stopBrowsingForPeers()
     }
 
-    func firstSendMessage() {
-        sendMessageForAll("Hello")
+    public func disconnect() {
+        stop()
+        session.disconnect()
+        for key in mcPeers.keys {
+            peerWrapper.remove(key: key)
+        }
+        mcPeers.removeAll()
+        handshake.removeAll()
     }
 
-    func sendMessageForAll(_ message: String) {
-        guard !session.connectedPeers.isEmpty else {
-            print("No connected peers")
+    private func sendRPC(_ data: Data, to peerIDs: [MCPeerID], delivery: RPCDelivery) {
+        guard !peerIDs.isEmpty else { return }
+        let mode: MCSessionSendDataMode = delivery == .reliable ? .reliable : .unreliable
+        do {
+            try session.send(data, toPeers: peerIDs, with: mode)
+        } catch {
+            print("Error sending message: \(error.localizedDescription)")
+        }
+    }
+}
+
+// MARK: - Handshake
+
+@available(visionOS 26.0, *)
+extension PeerManager {
+    private func sendHello(to peerID: MCPeerID) {
+        do {
+            try session.send(
+                PeerHandshake<MCPeerID>.hello(secret: peerWrapper.handshakeSecret), toPeers: [peerID], with: .reliable)
+        } catch {
+            print("Error sending hello: \(error.localizedDescription)")
+        }
+    }
+
+    private func received(_ data: Data, from peerID: MCPeerID) {
+        let key = peerID.displayName
+        if let secret = PeerHandshake<MCPeerID>.secret(fromHello: data) {
+            switch handshake.receiveHello(key: key, secret: secret, from: peerID) {
+            case .accept:
+                mcPeers[key] = peerID
+                peerWrapper.add(RPCPeer(key: key))
+                print("Peer \(key) accepted. Standby count: \(peerWrapper.standby.count)")
+            case .reject:
+                print("[ImmersiveRPCKit] Ignored a connection that claims the key \(key) of a connected peer")
+            }
             return
         }
-        guard let messageData = message.data(using: .utf8) else { return }
-        do {
-            try session.send(messageData, toPeers: session.connectedPeers, with: .unreliable)
-        } catch {
-            print("Error sending message: \(error.localizedDescription)")
-        }
-    }
-
-    func sendRPC(_ data: Data) {
-        do {
-            try session.send(data, toPeers: mcPeerIDUUIDWrapper.standby, with: .unreliable)
-        } catch {
-            print("Error sending message: \(error.localizedDescription)")
-        }
-    }
-
-    func sendRPC(_ data: Data, to peerID: MCPeerID) {
-        do {
-            try session.send(data, toPeers: [peerID], with: .unreliable)
-        } catch {
-            print("Error sending message to \(peerID.displayName): \(error.localizedDescription)")
-        }
-    }
-
-    func sendMessage(_ message: String) {
-        guard let messageData = message.data(using: .utf8) else { return }
-        do {
-            try session.send(messageData, toPeers: mcPeerIDUUIDWrapper.standby, with: .unreliable)
-            print("Send message: \(message)")
-        } catch {
-            print("Error sending message: \(error.localizedDescription)")
-        }
+        // 受け入れた接続からの RPC だけを、その key の送信元として渡す
+        guard handshake.isAccepted(peerID, key: key) else { return }
+        receiveExchangeDataWrapper.setData(data, from: RPCPeer.stableID(for: key))
     }
 }
 
@@ -135,17 +166,19 @@ extension PeerManager: MCSessionDelegate {
     public nonisolated func session(_ session: MCSession, peer peerID: MCPeerID, didChange state: MCSessionState) {
         Task { @MainActor in
             print("Peer \(peerID.displayName) changed state to \(state)")
+            let key = peerID.displayName
             if state == .connected {
-                // 同じdisplayNameを持つMCPeerIDがいなかった場合、追加する
-                if !mcPeerIDUUIDWrapper.standby.contains(where: { $0.displayName == peerID.displayName }) {
-                    mcPeerIDUUIDWrapper.standby.append(peerID)
-                }
-                print("Peer \(peerID.displayName) reconnected/connected. Standby count: \(mcPeerIDUUIDWrapper.standby.count)")
+                // 相手が hello を返してきて受け入れるまでは、standby に入れない
+                sendHello(to: peerID)
             }
             if state == .notConnected {
-                mcPeerIDUUIDWrapper.remove(mcPeerID: peerID)
+                // 再接続で別の MCPeerID に置き換わっている場合や、受け入れていない接続なら消さない
+                guard handshake.disconnected(peerID, key: key) else { return }
+                mcPeers[key] = nil
+                peerWrapper.remove(key: key)
 
-                // アドバタイズ・ブラウジングを再起動して再接続を待ち受ける
+                // 探索中なら、アドバタイズ・ブラウジングを再起動して再接続を待ち受ける
+                guard isDiscovering else { return }
                 advertiser.stopAdvertisingPeer()
                 browser.stopBrowsingForPeers()
 
@@ -159,7 +192,7 @@ extension PeerManager: MCSessionDelegate {
 
     public nonisolated func session(_ session: MCSession, didReceive data: Data, fromPeer peerID: MCPeerID) {
         Task { @MainActor in
-            receiveExchangeDataWrapper.setData(data)
+            received(data, from: peerID)
         }
     }
 

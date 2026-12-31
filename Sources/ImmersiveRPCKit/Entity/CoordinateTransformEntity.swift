@@ -6,7 +6,7 @@
 //
 
 import Foundation
-import MultipeerConnectivity
+import Observation
 import simd
 
 @available(visionOS 26.0, *)
@@ -47,6 +47,10 @@ public class CoordinateTransforms {
         public var rmseTolerance: Double
         /// 直近に計算した座標変換の品質
         public var registrationQuality: RegistrationQuality?
+        /// 指合わせを始めた時点の自端末の共有空間（どちらが相手の座標系に合わせるかを決めるために使う）
+        public var mySharedSpaceAtStart: SharedSpaceInfo?
+        /// 指合わせを始めた時点の相手の共有空間
+        public var otherSharedSpaceAtStart: SharedSpaceInfo?
 
         public var isHost: Bool {
             myPeerId > otherPeerId
@@ -84,6 +88,8 @@ public class CoordinateTransforms {
             self.affineMatrixBtoA = .init()
             self.rmseTolerance = 0.02
             self.registrationQuality = nil
+            self.mySharedSpaceAtStart = nil
+            self.otherSharedSpaceAtStart = nil
         }
 
         mutating func appendTransform(peerId: Int, matrix: simd_float4x4) -> RPCResult {
@@ -109,7 +115,64 @@ public class CoordinateTransforms {
     /// 計算が完了したアフィン行列
     public var affineMatrixs: [Int: simd_float4x4] = [:]
 
+    /// 自端末の共有空間（自端末の座標 → 共有空間の変換と、指合わせ済みかどうか）
+    public internal(set) var mySharedSpace: SharedSpaceInfo = .unaligned {
+        didSet {
+            // 指合わせが済んだら、リモート用の置き場所は使わないので原点に戻す
+            if mySharedSpace.isAligned && !oldValue.isAligned { placement = matrix_identity_float4x4 }
+            if mySharedSpace != oldValue { sharedSpaceDidChange?(mySharedSpace) }
+        }
+    }
+    /// 共有空間をこの端末のどこに表示するか（共有空間 → 表示の座標 の変換）
+    ///
+    /// 指合わせしていない間（リモート）だけ `setPlacement(_:)` で動かせます。指合わせ済みなら常に単位行列です。
+    /// この端末の表示だけに関わる値で、他の端末には送りません。
+    public internal(set) var placement: simd_float4x4 = matrix_identity_float4x4
+    /// 他の端末が公開した共有空間（キーは Peer ID）
+    public internal(set) var peerSharedSpaces: [Int: SharedSpaceInfo] = [:]
+    /// 指合わせの相手が、相手を選んだ時点で知らせてきた共有空間（キーは Peer ID）
+    @ObservationIgnored var alignmentSpaces: [Int: SharedSpaceInfo] = [:]
+    /// `mySharedSpace` が変わったときに呼ばれる（`connect(to:)` が他端末への公開に使う）
+    @ObservationIgnored var sharedSpaceDidChange: ((SharedSpaceInfo) -> Void)?
+    /// `connect(to:)` 済みの RPCModel
+    @ObservationIgnored var connectedModel: ObjectIdentifier?
+    /// 最後に確認した接続中の Peer の key
+    @ObservationIgnored var knownPeerKeys: Set<String> = []
+    /// 共有空間を定期的に公開し直す間隔（`nil` なら定期的には送らない）
+    ///
+    /// 通知の取りこぼしがあっても、この間隔で他の端末の情報がそろいます。`connect(to:)` の前に設定してください。
+    @ObservationIgnored public var sharedSpaceRepublishInterval: Duration? = .seconds(5)
+    /// 定期的に公開し直すタスク
+    @ObservationIgnored var republishTask: Task<Void, Never>?
+
     public init() {}
+
+    deinit {
+        republishTask?.cancel()
+    }
+
+    // MARK: - 送信元の確認
+
+    /// 引数の Peer ID が、実際の送信元と違えば失敗を返す（自端末での実行なら確認しない）
+    func rejectSpoofedSender(_ claimed: Int, in method: String) -> RPCResult? {
+        guard let sender = RPCContext.senderPeerId, sender != claimed else { return nil }
+        return .failure(RPCError("\(method): peerId \(claimed) が送信元 \(sender) と一致しません"))
+    }
+
+    /// 自端末でだけ実行するメソッドが、他の端末から呼ばれたら失敗を返す
+    func rejectRemoteCall(_ method: String) -> RPCResult? {
+        guard RPCContext.senderPeerId != nil else { return nil }
+        return .failure(RPCError("\(method) は他の端末から呼び出せません"))
+    }
+
+    /// 指合わせ中の相手以外から呼ばれたら失敗を返す（自端末での実行なら確認しない）
+    func rejectNonPartner(_ method: String) -> RPCResult? {
+        guard let sender = RPCContext.senderPeerId else { return nil }
+        guard session.isOtherPeerInitialized, sender == session.otherPeerId else {
+            return .failure(RPCError("\(method): 指合わせ中の相手ではない端末 \(sender) からの呼び出しです"))
+        }
+        return nil
+    }
 
     public struct InitMyPeerParam: Codable, Sendable {
         /// アクセス元の peerIdHash
@@ -121,6 +184,7 @@ public class CoordinateTransforms {
     /// - Parameter param: `InitPeerParam`
     /// - Returns: `RPCResult`
     func initMyPeer(param: InitMyPeerParam) -> RPCResult {
+        if let failure = rejectRemoteCall("initMyPeer") { return failure }
         // 新しく設定を始める CoordinateTransformEntity を定義
         session = CoordinateSession(state: .initial)
         session.myPeerId = param.peerId
@@ -139,8 +203,12 @@ public class CoordinateTransforms {
     /// - Parameter param: `InitOtherPeerParam`
     /// - Returns: `RPCResult`
     func initOtherPeer(param: InitOtherPeerParam) -> RPCResult {
+        if let failure = rejectRemoteCall("initOtherPeer") { return failure }
         session.otherPeerId = param.peerId
         session.isOtherPeerInitialized = true
+        // 指合わせの途中で相手の公開内容が変わっても、両端末が同じ判断をできるように開始時点の状態を残す
+        session.mySharedSpaceAtStart = mySharedSpace
+        session.otherSharedSpaceAtStart = nil
         return .success(())
     }
 
@@ -148,6 +216,7 @@ public class CoordinateTransforms {
     ///  - Parameter param: `ResetPeerParam`
     ///  - Returns: `RPCResult`
     func resetPeer() -> RPCResult {
+        if let failure = rejectRemoteCall("resetPeer") { return failure }
         // 初期化
         session = CoordinateSession(state: .initial)
         return .success(())
@@ -157,6 +226,7 @@ public class CoordinateTransforms {
     /// - Parameter param: `RequestTransform`
     /// - Returns: `RPCResult`
     func requestTransform() -> RPCResult {
+        if let failure = rejectNonPartner("requestTransform") { return failure }
         guard session.state == .getTransformMatrixHost || session.state == .getTransformMatrixClient
         else {
             return .failure(RPCError("requestTransform: 不正な状態 \(session.state) で呼び出されました"))
@@ -173,6 +243,8 @@ public class CoordinateTransforms {
     }
 
     func setTransform(param: SetTransformParam) -> RPCResult {
+        if let failure = rejectSpoofedSender(param.peerId, in: "setTransform") { return failure }
+        if let failure = rejectNonPartner("setTransform") { return failure }
         print("座標変換行列を受け取りました: peerId=\(param.peerId), matrix=\(param.matrix))")
 
         let appendResult = session.appendTransform(peerId: param.peerId, matrix: param.matrix)
@@ -193,6 +265,7 @@ public class CoordinateTransforms {
     ///  - Parameter param: `SetStateParam`
     ///  - Returns: `RPCResult`
     func setState(param: SetStateParam) -> RPCResult {
+        if let failure = rejectRemoteCall("setState") { return failure }
         session.state = param.state
         return .success(())
     }
@@ -216,6 +289,7 @@ public class CoordinateTransforms {
     ///  座標変換行列を計算
     ///  - Returns: `RPCResult`。残差が `rmseTolerance` を超える場合は失敗
     func clacAffineMatrix() -> RPCResult {
+        if let failure = rejectRemoteCall("clacAffineMatrix") { return failure }
         guard session.state == .confirm else {
             return .failure(
                 RPCError("clacAffineMatrix: confirm 状態でないため計算できません (current: \(session.state))"))
@@ -255,11 +329,12 @@ public class CoordinateTransforms {
     }
 
     func setAffineMatrix() -> RPCResult {
-        if session.isHost {
-            affineMatrixs[session.otherPeerId] = session.affineMatrixAtoB
-        } else {
-            affineMatrixs[session.otherPeerId] = session.affineMatrixBtoA
+        if let failure = rejectRemoteCall("setAffineMatrix") { return failure }
+        let toOther = session.isHost ? session.affineMatrixAtoB : session.affineMatrixBtoA
+        if case .failure(let error) = joinSharedSpace(toOther: toOther) {
+            return .failure(error)
         }
+        affineMatrixs[session.otherPeerId] = toOther
         return .success(())
     }
 
@@ -310,7 +385,23 @@ public struct CoordinateTransformEntity: RPCEntity {
 
     // MARK: - BroadcastMethod（全 Peer へ送信）
 
-    public typealias BroadcastMethod = NoMethod<CoordinateTransforms>
+    public enum BroadcastMethod: RPCBroadcastMethod {
+        public typealias Handler = CoordinateTransforms
+
+        /// 自端末の共有空間を他の端末に知らせる
+        case publishSharedSpace(CoordinateTransforms.PublishSharedSpaceParam)
+
+        public func execute(on handler: Handler) -> RPCResult {
+            switch self {
+            case .publishSharedSpace(let p):
+                return handler.publishSharedSpace(param: p)
+            }
+        }
+
+        public enum CodingKeys: CodingKey {
+            case publishSharedSpace
+        }
+    }
 
     // MARK: - UnicastMethod（特定 Peer へ送信）
 
@@ -325,6 +416,8 @@ public struct CoordinateTransformEntity: RPCEntity {
         case setState(CoordinateTransforms.SetStateParam)
         case setAffineMatrix
         case resetPeer
+        /// 指合わせの開始時点の共有空間を相手に知らせる
+        case announceAlignmentSpace(CoordinateTransforms.PublishSharedSpaceParam)
 
         // MARK: execute
         public func execute(on handler: Handler) -> RPCResult {
@@ -345,6 +438,8 @@ public struct CoordinateTransformEntity: RPCEntity {
                 return handler.setAffineMatrix()
             case .resetPeer:
                 return handler.resetPeer()
+            case .announceAlignmentSpace(let p):
+                return handler.announceAlignmentSpace(param: p)
             }
         }
 
@@ -358,6 +453,7 @@ public struct CoordinateTransformEntity: RPCEntity {
             case setState
             case setAffineMatrix
             case resetPeer
+            case announceAlignmentSpace
         }
     }
 }

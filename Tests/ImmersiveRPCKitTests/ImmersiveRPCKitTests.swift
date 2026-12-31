@@ -7,7 +7,6 @@
 //
 
 import Foundation
-import MultipeerConnectivity
 import Testing
 import simd
 
@@ -415,14 +414,14 @@ struct ImmersiveRPCKitAllTests {
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = MCPeerIDUUIDWrapper()
+            let peers = RPCPeerWrapper()
             let handler = MockHandler()
             sendWrapper = send
             mockHandler = handler
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                mcPeerIDUUIDWrapper: peers,
+                peerWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
@@ -431,7 +430,7 @@ struct ImmersiveRPCKitAllTests {
             let req = MockEntity.request(.ping(.init(message: "bcast")))
             model.send(req)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.mcPeerId == 0)
+            #expect(sent.peerId == 0)
             #expect(!sent.data.isEmpty)
         }
 
@@ -439,7 +438,7 @@ struct ImmersiveRPCKitAllTests {
             let req = MockEntity.request(.setValue(.init(value: 1)), to: 777)
             model.send(req)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.mcPeerId == 777)
+            #expect(sent.peerId == 777)
             #expect(!sent.data.isEmpty)
         }
 
@@ -468,14 +467,14 @@ struct ImmersiveRPCKitAllTests {
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = MCPeerIDUUIDWrapper()
+            let peers = RPCPeerWrapper()
             let handler = MockHandler()
             sendWrapper = send
             mockHandler = handler
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                mcPeerIDUUIDWrapper: peers,
+                peerWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
@@ -515,16 +514,16 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let mockHandler: MockHandler
         let model: RPCModel
-        let peer1: MCPeerID
-        let peer2: MCPeerID
+        let peer1: RPCPeer
+        let peer2: RPCPeer
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = MCPeerIDUUIDWrapper()
+            let peers = RPCPeerWrapper()
             let handler = MockHandler()
-            let p1 = MCPeerID(displayName: "peer-A")
-            let p2 = MCPeerID(displayName: "peer-B")
+            let p1 = RPCPeer(key: "peer-A")
+            let p2 = RPCPeer(key: "peer-B")
             peers.standby = [p1, p2]
             sendWrapper = send
             mockHandler = handler
@@ -533,36 +532,36 @@ struct ImmersiveRPCKitAllTests {
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                mcPeerIDUUIDWrapper: peers,
+                peerWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
 
         @Test func remoteOnlyDoesNotExecuteLocalHandler() {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.id)
             model.run(remoteOnly: req)
             #expect(mockHandler.unicastValues.isEmpty)
         }
 
         @Test func remoteOnlyInheritedUsesRequestTargetPeerId() async throws {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.id)
             model.run(remoteOnly: req)  // .inherited
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.mcPeerId == peer1.hash)
+            #expect(sent.peerId == peer1.id)
             #expect(!sent.data.isEmpty)
         }
 
         @Test func remoteOnlyPeerSendsToSpecificPeer() async throws {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.id)
             let result = model.run(remoteOnly: req)
             #expect(result.success)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.mcPeerId == peer1.hash)
+            #expect(sent.peerId == peer1.id)
         }
 
         @Test func remoteOnlyPeersSendsToEachPeer() {
             let req = MockEntity.request(.setValue(.init(value: 1)), to: 0)
-            let results = model.run(remoteOnly: req, toEach: .peers([peer1.hash, peer2.hash]))
+            let results = model.run(remoteOnly: req, toEach: .peers([peer1.id, peer2.id]))
             #expect(results.count == 2)
             #expect(results.allSatisfy { $0.success })
         }
@@ -574,14 +573,14 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let mockHandler: MockHandler
         let model: RPCModel
-        let peer1: MCPeerID
+        let peer1: RPCPeer
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = MCPeerIDUUIDWrapper()
+            let peers = RPCPeerWrapper()
             let handler = MockHandler()
-            let p1 = MCPeerID(displayName: "sync-peer")
+            let p1 = RPCPeer(key: "sync-peer")
             peers.standby = [p1]
             sendWrapper = send
             mockHandler = handler
@@ -589,7 +588,7 @@ struct ImmersiveRPCKitAllTests {
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                mcPeerIDUUIDWrapper: peers,
+                peerWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
@@ -612,12 +611,12 @@ struct ImmersiveRPCKitAllTests {
         }
 
         @Test func syncToPeer() async throws {
-            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.hash)
+            let req = MockEntity.request(.setValue(.init(value: 1)), to: peer1.id)
             let result = model.run(sync: req)
             #expect(mockHandler.unicastValues == [1])
             #expect(result.success)
             let sent = try #require(await nextValue(from: sendWrapper))
-            #expect(sent.mcPeerId == peer1.hash)
+            #expect(sent.peerId == peer1.id)
         }
     }
 
@@ -627,14 +626,14 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let mockHandler: MockHandler
         let model: RPCModel
-        let peer1: MCPeerID
+        let peer1: RPCPeer
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = MCPeerIDUUIDWrapper()
+            let peers = RPCPeerWrapper()
             let handler = MockHandler()
-            let p1 = MCPeerID(displayName: "trans-peer")
+            let p1 = RPCPeer(key: "trans-peer")
             peers.standby = [p1]
             sendWrapper = send
             mockHandler = handler
@@ -642,13 +641,13 @@ struct ImmersiveRPCKitAllTests {
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                mcPeerIDUUIDWrapper: peers,
+                peerWrapper: peers,
                 entities: [RPCEntityRegistration<MockEntity>(handler: handler)]
             )
         }
 
         @Test func transformingClosureExecutesLocalForMine() {
-            let myHash = model.mcPeerIDUUIDWrapper.mine.hash
+            let myHash = model.peerWrapper.mine.id
             model.run(transforming: .all) { peerId in
                 MockEntity.request(.setValue(.init(value: peerId)), to: peerId)
             }
@@ -661,18 +660,18 @@ struct ImmersiveRPCKitAllTests {
             }
             let sent = try #require(await nextValue(from: sendWrapper))
             #expect(!sent.data.isEmpty)
-            #expect(sent.mcPeerId == peer1.hash)
+            #expect(sent.peerId == peer1.id)
         }
 
         @Test func transformingClosureNilSkipsPeer() async {
-            let results = model.run(transforming: .peer(peer1.hash)) { _ in nil }
+            let results = model.run(transforming: .peer(peer1.id)) { _ in nil }
             #expect(results.isEmpty)
             let sent = await nextValue(from: sendWrapper)
             #expect(sent == nil)
         }
 
         @Test func transformingClosureLocalFailureStopsEarly() {
-            let myHash = model.mcPeerIDUUIDWrapper.mine.hash
+            let myHash = model.peerWrapper.mine.id
             let results = model.run(transforming: .all) { peerId in
                 if peerId == myHash {
                     return MockEntity.request(.alwaysFail(.init(reason: "stop")), to: peerId)
@@ -691,14 +690,14 @@ struct ImmersiveRPCKitAllTests {
         let sendWrapper: ExchangeDataWrapper
         let spatialHandler: SpatialHandler
         let model: RPCModel
-        let peer1: MCPeerID
+        let peer1: RPCPeer
 
         init() {
             let send = ExchangeDataWrapper()
             let receive = ExchangeDataWrapper()
-            let peers = MCPeerIDUUIDWrapper()
+            let peers = RPCPeerWrapper()
             let handler = SpatialHandler()
-            let p1 = MCPeerID(displayName: "spatial-peer")
+            let p1 = RPCPeer(key: "spatial-peer")
             peers.standby = [p1]
             sendWrapper = send
             spatialHandler = handler
@@ -706,7 +705,7 @@ struct ImmersiveRPCKitAllTests {
             model = RPCModel(
                 sendExchangeDataWrapper: send,
                 receiveExchangeDataWrapper: receive,
-                mcPeerIDUUIDWrapper: peers,
+                peerWrapper: peers,
                 entities: [RPCEntityRegistration<SpatialEntity>(handler: handler)]
             )
         }
@@ -886,6 +885,7 @@ struct ImmersiveRPCKitAllTests {
             transforms.session.isMyPeerInitialized = true
             transforms.session.isOtherPeerInitialized = true
             transforms.session.affineMatrixAtoB = simd_float4x4(pos: .init(1, 2, 3))
+            transforms.alignmentSpaces[200] = .unaligned
 
             let result = transforms.setAffineMatrix()
 
@@ -900,6 +900,7 @@ struct ImmersiveRPCKitAllTests {
             transforms.session.isMyPeerInitialized = true
             transforms.session.isOtherPeerInitialized = true
             transforms.session.affineMatrixBtoA = simd_float4x4(pos: .init(4, 5, 6))
+            transforms.alignmentSpaces[200] = .unaligned
 
             let result = transforms.setAffineMatrix()
 
