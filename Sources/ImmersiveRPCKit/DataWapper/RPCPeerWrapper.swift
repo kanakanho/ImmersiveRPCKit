@@ -16,7 +16,7 @@ import Observation
 /// `id` は `key` から決定的に計算される整数で、すべての端末で同じ値になります。
 /// RPC の宛先指定（`RPCUnicastRequest.targetPeerId` など）にはこの `id` を使います。
 public struct RPCPeer: Hashable, Sendable, Identifiable {
-    /// 端末ごとに一意な文字列（MultipeerConnectivity では `MCPeerID.displayName`）
+    /// 端末ごとに一意な文字列（MultipeerConnectivity では `MCPeerID.displayName`、WebSocket ではサーバーに通知する ID）
     public let key: String
     /// 表示用の名前
     public let displayName: String
@@ -61,10 +61,21 @@ public class RPCPeerWrapper {
     /// 通信可能な Peer
     public var standby: [RPCPeer] = []
 
+    /// 中継サーバーごとの再接続用トークン（同じ自端末を表すラッパー同士で共有する）
+    @ObservationIgnored let resumeTokens: ResumeTokenStore
+
     /// - Parameter displayName: 表示名。省略時は UUID 文字列（MultipeerConnectivity では常に UUID 文字列が使われます）
     public init(displayName: String? = nil) {
         self.myId = UUID()
         self.mine = RPCPeer(key: myId.uuidString, displayName: displayName)
+        self.resumeTokens = ResumeTokenStore()
+    }
+
+    /// 同じ key を名乗るだけの別の端末を作る（再接続用トークンは共有しない。テスト用）
+    init(impersonating other: RPCPeerWrapper) {
+        self.myId = other.myId
+        self.mine = other.mine
+        self.resumeTokens = ResumeTokenStore()
     }
 
     /// `key` が一致する Peer がいなければ追加する
@@ -88,6 +99,18 @@ public class RPCPeerWrapper {
     /// 整数 ID から Peer を探す
     public func peer(for id: Int) -> RPCPeer? {
         standby.first { $0.id == id }
+    }
+}
+
+/// 中継サーバーが発行した再接続用トークンの置き場所
+///
+/// `WebSocketPeerManager` を切断したり作り直したりしても、同じ自端末なら同じトークンで参加し直せるようにする。
+final class ResumeTokenStore {
+    private var tokens: [String: String] = [:]
+
+    subscript(server: String) -> String? {
+        get { tokens[server] }
+        set { tokens[server] = newValue }
     }
 }
 

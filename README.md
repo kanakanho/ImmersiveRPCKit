@@ -1,7 +1,7 @@
 # ImmersiveRPCKit
 
 visionOS アプリ間で型安全に RPC (Remote Procedure Call) を行うための Swift パッケージです。
-通信には MultipeerConnectivity を使い、同じローカルネットワーク内の端末同士で直接やり取りします。
+通信には、同じローカルネットワーク内なら MultipeerConnectivity、インターネット越しなら WebSocket（中継サーバー経由）を使えます。
 
 - **Entity を定義するだけ** で型安全な RPC が利用できます
 - `RPCModel` 本体は **変更不要** — Entity の追加は `init(entities:)` に渡すだけ
@@ -126,6 +126,20 @@ struct ChatEntity: RPCEntity {
 </array>
 ```
 
+#### WebSocket（インターネット経由）を使う場合
+
+- `wss://` のサーバーに接続するなら追加の設定は不要です。
+- 中継サーバーが同じ LAN 内にある場合は `NSLocalNetworkUsageDescription` が必要です。
+- 開発中に `ws://`（暗号化なし）で LAN 内のサーバーへ接続する場合は、App Transport Security の例外が必要です。本番では `wss://` を使ってください。
+
+```xml
+<key>NSAppTransportSecurity</key>
+<dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+</dict>
+```
+
 ### 3. 通信オブジェクトを初期化する
 
 アプリ起動時に以下のオブジェクトを生成し、環境に注入します。
@@ -141,7 +155,7 @@ struct MyApp: App {
     // Peer ID 管理
     private let peerWrapper    = RPCPeerWrapper()
 
-    // 通信層（MultipeerConnectivity）
+    // 通信層（MultipeerConnectivity または WebSocket）
     private let transport: any RPCTransport
 
     // Entity ハンドラ（ビジネスロジック）
@@ -153,6 +167,8 @@ struct MyApp: App {
     init() {
         // ローカル: Info.plist の NSBonjourServices に登録した値と一致させる
         let kind: RPCTransportKind = .multipeer(serviceType: "MyApp")
+        // インターネット経由の場合:
+        // let kind: RPCTransportKind = .webSocket(url: URL(string: "wss://example.com/rpc")!, room: "my-room")
 
         transport = kind.makeTransport(
             sendExchangeDataWrapper: sendWrapper,
@@ -197,11 +213,34 @@ struct ContentView: View {
 }
 ```
 
-| メソッド       | `PeerManager`（MultipeerConnectivity）             |
-| -------------- | -------------------------------------------------- |
-| `start()`      | Advertise と Browse を始め、近くの Peer と自動接続 |
-| `stop()`       | Advertise と Browse を止める（接続は維持）         |
-| `disconnect()` | Advertise と Browse を止め、すべての Peer との接続を切り、`standby` を空にする |
+| メソッド       | `PeerManager`（MultipeerConnectivity）             | `WebSocketPeerManager`                       |
+| -------------- | -------------------------------------------------- | -------------------------------------------- |
+| `start()`      | Advertise と Browse を始め、近くの Peer と自動接続 | 中継サーバーに接続して `room` に参加         |
+| `stop()`       | Advertise と Browse を止める（接続は維持）         | サーバーとの接続を閉じる                     |
+| `disconnect()` | Advertise と Browse を止め、すべての Peer との接続を切り、`standby` を空にする | サーバーとの接続を閉じ、`standby` を空にする |
+
+`WebSocketPeerManager` は切断されると自動で再接続します。接続状態は `state`（`.disconnected` / `.connecting` / `.connected`）で確認できます。
+
+#### ローカルとインターネット経由を切り替える
+
+同じ `sendWrapper`・`receiveWrapper`・`peerWrapper` と `RPCModel` を使ったまま、トランスポートだけを作り直します。
+切り替える前に `disconnect()` を呼んで、古い接続の Peer を `standby` から外してください。
+
+```swift
+// transport を var で保持しておく
+func switchTransport(to kind: RPCTransportKind) {
+    transport.disconnect()
+    transport = kind.makeTransport(
+        sendExchangeDataWrapper: sendWrapper,
+        receiveExchangeDataWrapper: receiveWrapper,
+        peerWrapper: peerWrapper
+    )
+    transport.start()
+}
+```
+
+> [!NOTE]
+> Peer の ID（`RPCPeer.id`）は端末の UUID から計算されるので、どのトランスポートでも同じ値になります。
 
 > [!TIP] **独自のトランスポートを使う場合**  
 > `RPCTransport` に準拠したクラスを作り、`sendWrapper` に書き込まれたデータを他端末へ送り、受け取ったデータを `receiveWrapper` に流し、接続中の Peer を `peerWrapper.standby` に反映すれば、`RPCModel` からそのまま使えます。
@@ -578,7 +617,8 @@ Text(chatHandler.messages.last ?? "")
 RPCModel
   ├─ ローカル実行:  MethodRegistry → handler.execute(on:)
   └─ ネットワーク: JSON エンコード → ExchangeDataWrapper → RPCTransport
-                                                              │  └─ PeerManager（MultipeerConnectivity）
+                                                              │  ├─ PeerManager（MultipeerConnectivity）
+                                                              │  └─ WebSocketPeerManager（中継サーバー経由）
                                                               ▼
                                                          受信側 RPCModel
                                                            MethodRegistry → handler.execute(on:)
