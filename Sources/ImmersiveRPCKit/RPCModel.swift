@@ -229,6 +229,13 @@ public class RPCModel {
             print("[ImmersiveRPCKit] Failed to decode request")
             return
         }
+        // トランスポートが送信元を確認できた場合、名乗った Peer ID と違うものは捨てる（なりすまし対策）
+        // 送信元を確認できないトランスポート（peerId == 0）では、名乗った値をそのまま使う
+        let verifiedSender = exchangeData.peerId
+        if verifiedSender != 0, request.peerId != verifiedSender {
+            print("[ImmersiveRPCKit] Dropped a request: peerId \(request.peerId) does not match the sender \(verifiedSender)")
+            return
+        }
         _ = receiveRequest(request)
     }
 
@@ -255,7 +262,7 @@ public class RPCModel {
     /// ```
     @discardableResult
     public func run(syncAll request: RPCBroadcastRequest) -> RPCResult {
-        let localResult = methodRegistry.execute(request.method)
+        let localResult = executeLocally(request.method)
         if case .failure = localResult {
             return localResult
         }
@@ -275,7 +282,7 @@ public class RPCModel {
     @discardableResult
     public func run(localOnly request: RPCLocalRequest) -> RPCResult {
         logRequest(request)
-        return methodRegistry.execute(request.method)
+        return executeLocally(request.method)
     }
 
     /// UnicastMethod を自端末では実行せず、`request.targetPeerId` へのみ送信する
@@ -317,7 +324,7 @@ public class RPCModel {
     /// ```
     @discardableResult
     public func run(sync request: RPCUnicastRequest) -> RPCResult {
-        let localResult = methodRegistry.execute(request.method)
+        let localResult = executeLocally(request.method)
         if case .failure = localResult {
             return localResult
         }
@@ -337,7 +344,7 @@ public class RPCModel {
     /// ```
     @discardableResult
     public func run(syncAll request: RPCUnicastRequest, toEach target: RPCUnicastMultiTarget) -> [RPCResult] {
-        let localResult = methodRegistry.execute(request.method)
+        let localResult = executeLocally(request.method)
         if case .failure = localResult {
             return [localResult]
         }
@@ -372,7 +379,7 @@ public class RPCModel {
     ) -> [RPCResult] {
         let myHash = peerWrapper.mine.id
         if let localRequest = requestFor(myHash) {
-            let localResult = methodRegistry.execute(localRequest.method)
+            let localResult = executeLocally(localRequest.method)
             if case .failure = localResult {
                 return [localResult]
             }
@@ -403,7 +410,7 @@ public class RPCModel {
         delivery: RPCDelivery = .reliable,
         affineMatrixFor: (Int) -> simd_float4x4?
     ) -> [RPCResult] where E.UnicastMethod: RPCTransformableUnicastMethod {
-        let localResult = methodRegistry.execute(AnyRPCMethod(entityKey: E.codingKey, unicastMethod: method))
+        let localResult = executeLocally(AnyRPCMethod(entityKey: E.codingKey, unicastMethod: method))
         if case .failure = localResult {
             return [localResult]
         }
@@ -441,6 +448,15 @@ public class RPCModel {
     }
 
     // MARK: - run private helpers
+
+    /// 自端末でメソッドを実行する
+    ///
+    /// 受信したリクエストのハンドラの中から呼ばれた場合でも、送信元（`RPCContext.senderPeerId`）は引き継がない。
+    private func executeLocally(_ method: AnyRPCMethod) -> RPCResult {
+        RPCContext.$senderPeerId.withValue(nil) {
+            methodRegistry.execute(method)
+        }
+    }
 
     private func resolvedPeerIds(for target: RPCUnicastMultiTarget) -> [Int] {
         switch target {
@@ -489,7 +505,9 @@ public class RPCModel {
     /// - Parameters: request: `RequestSchema`
     /// - Returns: `RPCResult`
     func receiveRequest(_ request: RequestSchema) -> RPCResult {
-        let rpcResult = methodRegistry.execute(request.method)
+        let rpcResult = RPCContext.$senderPeerId.withValue(request.peerId) {
+            methodRegistry.execute(request.method)
+        }
 
         // 内部 Entity（Error）はここで終了（エラーの返送はしない）
         if request.method.entityCodingKey == ErrorEntitiy.codingKey {

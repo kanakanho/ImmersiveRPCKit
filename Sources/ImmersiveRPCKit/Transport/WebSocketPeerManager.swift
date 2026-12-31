@@ -238,7 +238,8 @@ public final class WebSocketPeerManager: RPCTransport {
                 print("[ImmersiveRPCKit] Invalid WebSocket frame")
                 return
             }
-            receiveExchangeDataWrapper.setData(frame.payload)
+            // 送信元はサーバーが付けた Peer ID（端末が名乗った値ではない）
+            receiveExchangeDataWrapper.setData(frame.payload, from: frame.peerId)
         case .string(let text):
             handleControl(Data(text.utf8))
         @unknown default:

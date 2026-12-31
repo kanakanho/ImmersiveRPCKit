@@ -21,7 +21,8 @@ public struct ExchangeData: Sendable {
     public var data: Data
     /// Peer の ID（`RPCPeer.id`）
     ///
-    /// 送信するデータでは送信先。0 は全 Peer への broadcast
+    /// - 送信するデータ: 送信先。0 は全 Peer への broadcast
+    /// - 受信したデータ: トランスポートが確認した送信元。0 は不明（送信元を確認できないトランスポート）
     public var peerId: Int
     /// 送信の信頼性（送信するデータでだけ使う）
     public var delivery: RPCDelivery
@@ -57,7 +58,7 @@ public final class ExchangeDataWrapper: Sendable {
         continuation.yield(exchangeData)
     }
 
-    /// 全 Peer へ送るデータ（または受信したデータ）を流す
+    /// 全 Peer へ送るデータ（または送信元が不明な受信データ）を流す
     public func setData(_ data: Data, delivery: RPCDelivery = .reliable) {
         continuation.yield(ExchangeData(data: data, peerId: 0, delivery: delivery))
     }
@@ -65,5 +66,10 @@ public final class ExchangeDataWrapper: Sendable {
     /// 指定した Peer へ送るデータを流す
     public func setData(_ data: Data, to peerId: Int, delivery: RPCDelivery = .reliable) {
         continuation.yield(ExchangeData(data: data, peerId: peerId, delivery: delivery))
+    }
+
+    /// 受信したデータを、トランスポートが確認した送信元と一緒に流す
+    public func setData(_ data: Data, from senderPeerId: Int) {
+        continuation.yield(ExchangeData(data: data, peerId: senderPeerId))
     }
 }

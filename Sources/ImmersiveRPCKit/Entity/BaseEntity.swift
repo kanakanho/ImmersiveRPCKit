@@ -193,6 +193,18 @@ public struct RPCUnicastRequest {
     }
 }
 
+// MARK: - RPCContext
+
+/// 実行中の RPC についての情報
+public enum RPCContext {
+    /// 受信した RPC を実行している間だけ入る、送信元の Peer ID
+    ///
+    /// トランスポートが確認した送信元です（MultipeerConnectivity の接続相手、中継サーバーが付けた Peer ID）。
+    /// 自端末で実行している間（`run(localOnly:)` など）は `nil` です。
+    /// 引数に入っている Peer ID は送信者が自由に書けるので、送信元の判断にはこちらを使ってください。
+    @TaskLocal public static var senderPeerId: Int?
+}
+
 // MARK: - RPCEntity factory helpers
 
 extension RPCEntity {

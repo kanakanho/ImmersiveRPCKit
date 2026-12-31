@@ -49,8 +49,11 @@ private func finishAlignment(
 /// 共有空間の座標で姿勢を broadcast するテスト用 Entity
 final class PoseHandler {
     var poses: [simd_float4x4] = []
+    /// 受信したときに自端末で続けて実行する処理（受信ハンドラからの入れ子の呼び出しを試す）
+    var onPlace: (() -> Void)?
     func place(_ matrix: simd_float4x4) -> RPCResult {
         poses.append(matrix)
+        onPlace?()
         return RPCResult()
     }
 }
@@ -248,12 +251,13 @@ extension ImmersiveRPCKitAllTests {
             }
         }
 
-        /// a の送信を b の受信へ流す
+        /// a の送信を b の受信へ流す（実際のトランスポートと同じく、確認済みの送信元を付ける）
         func pipe(_ a: Device, to b: Device) -> Task<Void, Never> {
             let stream = a.send.stream
             let receive = b.receive
+            let sender = a.peers.mine.id
             return Task {
-                for await value in stream { receive.setData(value.data) }
+                for await value in stream { receive.setData(value.data, from: sender) }
             }
         }
 
@@ -328,6 +332,104 @@ extension ImmersiveRPCKitAllTests {
             // 通知を取りこぼしても、次の再通知でそろう
             b.transforms.peerSharedSpaces.removeAll()
             #expect(await waitUntil { b.transforms.peerSharedSpaces[a.peers.mine.id] == .unaligned })
+        }
+
+        @Test func cannotOverwriteSomeoneElsesSharedSpace() async {
+            let attacker = Device()
+            let victim = Device()
+            let pipes = [pipe(attacker, to: victim)]
+            defer { pipes.forEach { $0.cancel() } }
+            attacker.peers.add(victim.peers.mine)
+
+            // 他人の Peer ID を名乗って共有空間を送る
+            let someoneElse = 424242
+            let fake = SharedSpaceInfo(toShared: translation(9, 9, 9), isAligned: true)
+            attacker.model.send(
+                CoordinateTransformEntity.request(.publishSharedSpace(.init(peerId: someoneElse, space: fake))))
+            // 自分の Peer ID での公開は受け付けられる（届いたことの確認に使う）
+            attacker.model.send(
+                CoordinateTransformEntity.request(
+                    .publishSharedSpace(.init(peerId: attacker.peers.mine.id, space: .unaligned))))
+            #expect(await waitUntil { victim.transforms.peerSharedSpaces[attacker.peers.mine.id] != nil })
+            #expect(victim.transforms.peerSharedSpaces[someoneElse] == nil)
+        }
+
+        @Test func localOnlyMethodsCannotBeCalledRemotely() async {
+            let attacker = Device()
+            let victim = Device()
+            let pipes = [pipe(attacker, to: victim)]
+            defer { pipes.forEach { $0.cancel() } }
+            attacker.peers.add(victim.peers.mine)
+
+            attacker.model.run(
+                remoteOnly: CoordinateTransformEntity.request(
+                    .initMyPeer(.init(peerId: 1)), to: victim.peers.mine.id))
+            attacker.model.run(
+                remoteOnly: CoordinateTransformEntity.request(
+                    .initOtherPeer(.init(peerId: 2)), to: victim.peers.mine.id))
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(!victim.transforms.session.isMyPeerInitialized)
+            #expect(!victim.transforms.session.isOtherPeerInitialized)
+
+            // 自端末での実行はこれまでどおり通る
+            victim.model.run(localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: 1))))
+            #expect(victim.transforms.session.isMyPeerInitialized)
+        }
+
+        @Test func alignmentControlsCannotBeCalledRemotely() async {
+            let attacker = Device()
+            let victim = Device()
+            let pipes = [pipe(attacker, to: victim)]
+            defer { pipes.forEach { $0.cancel() } }
+            attacker.peers.add(victim.peers.mine)
+            victim.model.run(localOnly: CoordinateTransformEntity.localRequest(.setState(.init(state: .selecting))))
+
+            attacker.model.run(remoteOnly: CoordinateTransformEntity.request(.resetPeer, to: victim.peers.mine.id))
+            attacker.model.run(
+                remoteOnly: CoordinateTransformEntity.request(.setState(.init(state: .prepared)), to: victim.peers.mine.id))
+            attacker.model.run(remoteOnly: CoordinateTransformEntity.request(.setAffineMatrix, to: victim.peers.mine.id))
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(victim.transforms.session.state == .selecting)
+            #expect(!victim.transforms.isAligned)
+        }
+
+        @Test func onlyThePartnerCanRequestOrSendTransforms() async {
+            let partner = Device()
+            let stranger = Device()
+            let me = Device()
+            let pipes = [pipe(partner, to: me), pipe(stranger, to: me)]
+            defer { pipes.forEach { $0.cancel() } }
+            partner.peers.add(me.peers.mine)
+            stranger.peers.add(me.peers.mine)
+            me.model.run(localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: me.peers.mine.id))))
+            me.model.run(localOnly: CoordinateTransformEntity.localRequest(.initOtherPeer(.init(peerId: partner.peers.mine.id))))
+            me.model.run(
+                localOnly: CoordinateTransformEntity.localRequest(.setState(.init(state: .getTransformMatrixClient))))
+
+            stranger.model.run(remoteOnly: CoordinateTransformEntity.request(.requestTransform, to: me.peers.mine.id))
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(!me.transforms.session.requestedTransform)
+
+            partner.model.run(remoteOnly: CoordinateTransformEntity.request(.requestTransform, to: me.peers.mine.id))
+            #expect(await waitUntil { me.transforms.session.requestedTransform })
+        }
+
+        @Test func localRunInsideReceivedHandlerIsNotTreatedAsRemote() async {
+            let sender = Device()
+            let receiver = Device()
+            let pipes = [pipe(sender, to: receiver)]
+            defer { pipes.forEach { $0.cancel() } }
+            sender.peers.add(receiver.peers.mine)
+            let model = receiver.model
+            var nested: RPCResult?
+            receiver.poses.onPlace = {
+                nested = model.run(localOnly: CoordinateTransformEntity.localRequest(.initMyPeer(.init(peerId: 5))))
+            }
+
+            sender.model.run(syncAll: PoseEntity.request(.place(.init(matrix: matrix_identity_float4x4))))
+            #expect(await waitUntil { nested != nil })
+            #expect(nested?.success == true)
+            #expect(receiver.transforms.session.isMyPeerInitialized)
         }
     }
 

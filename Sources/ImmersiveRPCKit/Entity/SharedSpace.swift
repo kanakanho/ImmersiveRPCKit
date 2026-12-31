@@ -130,6 +130,7 @@ extension CoordinateTransforms {
 
     func publishSharedSpace(param: PublishSharedSpaceParam) -> RPCResult {
         // 他人の共有空間を上書きさせない
+        if let failure = rejectSpoofedSender(param.peerId, in: "publishSharedSpace") { return failure }
         peerSharedSpaces[param.peerId] = param.space
         return .success(())
     }
@@ -153,6 +154,7 @@ extension CoordinateTransforms {
 
     /// 指合わせの相手から、開始時点の共有空間を受け取る
     func announceAlignmentSpace(param: PublishSharedSpaceParam) -> RPCResult {
+        if let failure = rejectSpoofedSender(param.peerId, in: "announceAlignmentSpace") { return failure }
         alignmentSpaces[param.peerId] = param.space
         return .success(())
     }

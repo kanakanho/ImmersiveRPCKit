@@ -272,7 +272,7 @@ transport.start()
 
 > [!TIP] **独自のトランスポートを使う場合**  
 > `RPCTransport` に準拠したクラスを作り、`sendWrapper` に書き込まれたデータを他端末へ送り、受け取ったデータを `receiveWrapper` に流し、接続中の Peer を `peerWrapper.standby` に反映すれば、`RPCModel` からそのまま使えます。
-> 送信を確実に届けられるなら、`ExchangeData.delivery` は無視して構いません。
+> 受け取ったデータは、送信元を確認できるなら `receiveWrapper.setData(data, from: senderPeerId)` で流してください（なりすましを防げます）。送信を確実に届けられるなら、`ExchangeData.delivery` は無視して構いません。
 
 ---
 
@@ -654,6 +654,32 @@ rpcModel.run(syncAll: HandEntity.request(.update(pose)).delivery(.unreliable))
 // chatHandler.messages が更新されると @Observable で View が再描画される
 Text(chatHandler.messages.last ?? "")
 ```
+
+### 送信元の確認
+
+RPC 本体に入っている送信元の Peer ID（`RequestSchema.peerId`）は、送信者が自由に書ける値です。
+`RPCModel` は、トランスポートが確認した本当の送信元と食い違うリクエストを捨てます。
+
+- **WebSocket**: 中継サーバーが付けた Peer ID
+- **MultipeerConnectivity**: 接続相手の `MCPeerID.displayName`（= key）から計算した Peer ID
+
+ハンドラの中で送信元が必要なときは、引数の Peer ID ではなく `RPCContext.senderPeerId` を使ってください。受信したリクエストを処理している間だけ値が入り、自端末で実行しているときは `nil` です。ハンドラの中から `run(localOnly:)` などで自端末のメソッドを呼んだ場合も、その中では `nil` になります。
+
+```swift
+func kick(param: KickParam) -> RPCResult {
+    // 他の端末から呼ばれた場合は、ホストからのリクエストだけを受け付ける
+    if let sender = RPCContext.senderPeerId, sender != hostPeerId {
+        return .failure(RPCError("ホスト以外は実行できません"))
+    }
+    ...
+}
+```
+
+組み込みの `CoordinateTransformEntity` も、これで次のことを防いでいます。
+
+- 他人の共有空間の上書き
+- 自端末専用の操作（`initMyPeer`、`initOtherPeer`、`setState`、`resetPeer`、`clacAffineMatrix`、`setAffineMatrix`）を他の端末から呼ぶこと
+- 指合わせ中の相手以外から、座標の要求（`requestTransform`）や送信（`setTransform`）を受け付けること
 
 ---
 

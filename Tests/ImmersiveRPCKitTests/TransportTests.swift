@@ -329,9 +329,11 @@ extension ImmersiveRPCKitAllTests {
         }
 
         @Test func receivedDataFromAnyRouteIsForwarded() async throws {
-            remote.receive.setData(Data("hello".utf8))
+            remote.receive.setData(Data("hello".utf8), from: c.id)
             let received = try #require(await nextValue(from: receive, timeout: .milliseconds(500)))
             #expect(String(decoding: received.data, as: UTF8.self) == "hello")
+            // 経路が確認した送信元はそのまま渡す
+            #expect(received.peerId == c.id)
         }
 
         @Test func deliveryIsForwardedToRoutes() async throws {

@@ -157,8 +157,10 @@ extension PeerManager: MCSessionDelegate {
     }
 
     public nonisolated func session(_ session: MCSession, didReceive data: Data, fromPeer peerID: MCPeerID) {
+        // MCSession が確認した送信元（暗号化された接続の相手）を付けて渡す
+        let senderPeerId = RPCPeer.stableID(for: peerID.displayName)
         Task { @MainActor in
-            receiveExchangeDataWrapper.setData(data)
+            receiveExchangeDataWrapper.setData(data, from: senderPeerId)
         }
     }
 
