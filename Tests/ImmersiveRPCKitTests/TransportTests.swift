@@ -334,6 +334,21 @@ extension ImmersiveRPCKitAllTests {
             #expect(String(decoding: received.data, as: UTF8.self) == "hello")
         }
 
+        @Test func deliveryIsForwardedToRoutes() async throws {
+            local.peers.add(a)
+            remote.peers.add(c)
+            send.setData(Data("x".utf8), to: a.id, delivery: .unreliable)
+            #expect(try #require(await nextValue(from: local.send, timeout: .milliseconds(500))).delivery == .unreliable)
+
+            // broadcast を経路ごとに unicast に分けても保たれる
+            local.peers.remove(a)
+            local.peers.add(b)
+            remote.peers.add(b)
+            send.setData(Data("y".utf8), delivery: .unreliable)
+            #expect(try #require(await nextValue(from: local.send, timeout: .milliseconds(500))).delivery == .unreliable)
+            #expect(try #require(await nextValue(from: remote.send, timeout: .milliseconds(500))).delivery == .unreliable)
+        }
+
         @Test func lifecycleIsForwardedToEveryRoute() throws {
             local.peers.add(a)
             remote.peers.add(c)

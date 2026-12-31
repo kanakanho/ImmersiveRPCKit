@@ -7,16 +7,29 @@
 
 import Foundation
 
+/// 送信の信頼性
+public enum RPCDelivery: Sendable, Equatable {
+    /// 確実に、送った順に届ける（既定）
+    case reliable
+    /// 届かなくても再送しない。手の位置など、次の値ですぐ上書きされる高頻度の更新向け
+    ///
+    /// MultipeerConnectivity でだけ効きます。WebSocket は常に確実に届けます。
+    case unreliable
+}
+
 public struct ExchangeData: Sendable {
     public var data: Data
     /// Peer の ID（`RPCPeer.id`）
     ///
     /// 送信するデータでは送信先。0 は全 Peer への broadcast
     public var peerId: Int
+    /// 送信の信頼性（送信するデータでだけ使う）
+    public var delivery: RPCDelivery
 
-    public init(data: Data, peerId: Int) {
+    public init(data: Data, peerId: Int, delivery: RPCDelivery = .reliable) {
         self.data = data
         self.peerId = peerId
+        self.delivery = delivery
     }
 
     @available(*, deprecated, renamed: "peerId")
@@ -45,12 +58,12 @@ public final class ExchangeDataWrapper: Sendable {
     }
 
     /// 全 Peer へ送るデータ（または受信したデータ）を流す
-    public func setData(_ data: Data) {
-        continuation.yield(ExchangeData(data: data, peerId: 0))
+    public func setData(_ data: Data, delivery: RPCDelivery = .reliable) {
+        continuation.yield(ExchangeData(data: data, peerId: 0, delivery: delivery))
     }
 
     /// 指定した Peer へ送るデータを流す
-    public func setData(_ data: Data, to peerId: Int) {
-        continuation.yield(ExchangeData(data: data, peerId: peerId))
+    public func setData(_ data: Data, to peerId: Int, delivery: RPCDelivery = .reliable) {
+        continuation.yield(ExchangeData(data: data, peerId: peerId, delivery: delivery))
     }
 }

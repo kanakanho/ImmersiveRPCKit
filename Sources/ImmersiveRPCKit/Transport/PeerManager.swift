@@ -88,9 +88,9 @@ public class PeerManager: NSObject, RPCTransport {
                 print("Error: PeerID not found")
                 return
             }
-            sendRPC(exchangeData.data, to: [mcPeerID])
+            sendRPC(exchangeData.data, to: [mcPeerID], delivery: exchangeData.delivery)
         } else {
-            sendRPC(exchangeData.data, to: Array(mcPeers.values))
+            sendRPC(exchangeData.data, to: Array(mcPeers.values), delivery: exchangeData.delivery)
         }
     }
 
@@ -115,10 +115,11 @@ public class PeerManager: NSObject, RPCTransport {
         mcPeers.removeAll()
     }
 
-    private func sendRPC(_ data: Data, to peerIDs: [MCPeerID]) {
+    private func sendRPC(_ data: Data, to peerIDs: [MCPeerID], delivery: RPCDelivery) {
         guard !peerIDs.isEmpty else { return }
+        let mode: MCSessionSendDataMode = delivery == .reliable ? .reliable : .unreliable
         do {
-            try session.send(data, toPeers: peerIDs, with: .unreliable)
+            try session.send(data, toPeers: peerIDs, with: mode)
         } catch {
             print("Error sending message: \(error.localizedDescription)")
         }

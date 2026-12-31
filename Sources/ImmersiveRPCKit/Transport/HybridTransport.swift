@@ -158,7 +158,7 @@ public final class HybridTransport: RPCTransport {
                 if !peers.isEmpty { route.send.send(exchangeData) }
             } else {
                 for peer in remaining {
-                    route.send.setData(exchangeData.data, to: peer.id)
+                    route.send.setData(exchangeData.data, to: peer.id, delivery: exchangeData.delivery)
                 }
             }
             covered.formUnion(peers.map(\.key))

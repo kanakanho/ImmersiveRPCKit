@@ -272,6 +272,7 @@ transport.start()
 
 > [!TIP] **独自のトランスポートを使う場合**  
 > `RPCTransport` に準拠したクラスを作り、`sendWrapper` に書き込まれたデータを他端末へ送り、受け取ったデータを `receiveWrapper` に流し、接続中の Peer を `peerWrapper.standby` に反映すれば、`RPCModel` からそのまま使えます。
+> 送信を確実に届けられるなら、`ExchangeData.delivery` は無視して構いません。
 
 ---
 
@@ -594,6 +595,19 @@ enum UnicastMethod: RPCTransformableUnicastMethod {
 | `.all`          | `peerWrapper.standby` の全 Peer へそれぞれ unicast         |
 | `.peer(Int)`    | 特定の 1 Peer（`transforming` での絞り込み等に使用）       |
 | `.peers([Int])` | 複数の Peer それぞれへ unicast                             |
+
+---
+
+## 送信の信頼性
+
+送信は既定で **確実に、送った順に** 届きます（MultipeerConnectivity の `.reliable`）。
+手の位置のように高頻度で送り、次の値ですぐ上書きされる更新は、`.delivery(.unreliable)` で再送しない送り方を選べます。
+
+```swift
+rpcModel.run(syncAll: HandEntity.request(.update(pose)).delivery(.unreliable))
+```
+
+`.unreliable` が効くのは MultipeerConnectivity だけです。WebSocket は常に確実に届けます。
 
 ---
 

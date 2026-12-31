@@ -134,6 +134,19 @@ public struct RPCBroadcastRequest {
     let entityCodingKey: String
     /// 型消去済みメソッド（エンコード・実行用）
     let method: AnyRPCMethod
+    /// 送信の信頼性
+    public internal(set) var delivery: RPCDelivery = .reliable
+
+    /// 送信の信頼性を変えたリクエストを返す
+    ///
+    /// ```swift
+    /// rpcModel.run(syncAll: HandEntity.request(.update(pose)).delivery(.unreliable))
+    /// ```
+    public func delivery(_ delivery: RPCDelivery) -> Self {
+        var copy = self
+        copy.delivery = delivery
+        return copy
+    }
 }
 
 // MARK: - RPCLocalRequest
@@ -163,6 +176,21 @@ public struct RPCUnicastRequest {
     let method: AnyRPCMethod
     /// 送信先 Peer ID
     let targetPeerId: Int
+    /// 送信の信頼性
+    public internal(set) var delivery: RPCDelivery = .reliable
+
+    /// 送信の信頼性を変えたリクエストを返す
+    public func delivery(_ delivery: RPCDelivery) -> Self {
+        var copy = self
+        copy.delivery = delivery
+        return copy
+    }
+
+    /// 送信先だけを変えたリクエストを返す
+    func sending(to peerId: Int) -> Self {
+        RPCUnicastRequest(
+            entityCodingKey: entityCodingKey, method: method, targetPeerId: peerId, delivery: delivery)
+    }
 }
 
 // MARK: - RPCEntity factory helpers

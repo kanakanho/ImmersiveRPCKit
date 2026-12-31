@@ -285,11 +285,7 @@ public class RPCModel {
         -> [RPCResult]
     {
         resolvedPeerIds(for: target).map { peerId in
-            let request = RPCUnicastRequest(
-                entityCodingKey: request.entityCodingKey,
-                method: request.method,
-                targetPeerId: peerId
-            )
+            let request = request.sending(to: peerId)
             logRequest(request)
             return send(request)
         }
@@ -329,11 +325,7 @@ public class RPCModel {
             return [localResult]
         }
         return resolvedPeerIds(for: target).map { peerId in
-            let request = RPCUnicastRequest(
-                entityCodingKey: request.entityCodingKey,
-                method: request.method,
-                targetPeerId: peerId
-            )
+            let request = request.sending(to: peerId)
             logRequest(request)
             return send(request)
         }
@@ -389,11 +381,10 @@ public class RPCModel {
         transforming target: RPCUnicastMultiTarget = .all,
         _ entityType: E.Type,
         _ method: E.UnicastMethod,
+        delivery: RPCDelivery = .reliable,
         affineMatrixFor: (Int) -> simd_float4x4?
     ) -> [RPCResult] where E.UnicastMethod: RPCTransformableUnicastMethod {
-        let localResult = methodRegistry.execute(
-            AnyRPCMethod(entityKey: E.codingKey, unicastMethod: method)
-        )
+        let localResult = methodRegistry.execute(AnyRPCMethod(entityKey: E.codingKey, unicastMethod: method))
         if case .failure = localResult {
             return [localResult]
         }
@@ -401,7 +392,7 @@ public class RPCModel {
             guard let affine = affineMatrixFor(peerId) else {
                 return .failure(RPCError("Peer \(peerId) のアフィン行列が取得できませんでした。"))
             }
-            let request = E.request(method.applying(affineMatrix: affine), to: peerId)
+            let request = E.request(method.applying(affineMatrix: affine), to: peerId).delivery(delivery)
             logRequest(request)
             return send(request)
         }
@@ -420,12 +411,13 @@ public class RPCModel {
     public func run<E: RPCEntity>(
         transforming target: RPCUnicastMultiTarget = .all,
         _ entityType: E.Type,
-        _ method: E.UnicastMethod
+        _ method: E.UnicastMethod,
+        delivery: RPCDelivery = .reliable
     ) -> [RPCResult] where E.UnicastMethod: RPCTransformableUnicastMethod {
         guard let provider = affineMatrixProvider else {
             return [.failure(RPCError("affineMatrixProvider が未設定です。rpcModel.affineMatrixProvider を先にセットしてください。"))]
         }
-        return run(transforming: target, entityType, method, affineMatrixFor: provider)
+        return run(transforming: target, entityType, method, delivery: delivery, affineMatrixFor: provider)
     }
 
     // MARK: - run private helpers
@@ -453,7 +445,7 @@ public class RPCModel {
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("Failed to encode request"))
         }
-        sendExchangeDataWrapper.setData(requestData)
+        sendExchangeDataWrapper.setData(requestData, delivery: request.delivery)
         return .success(())
     }
 
@@ -467,7 +459,7 @@ public class RPCModel {
         guard let requestData = try? jsonEncoder.encode(schema) else {
             return .failure(RPCError("Failed to encode request"))
         }
-        sendExchangeDataWrapper.setData(requestData, to: request.targetPeerId)
+        sendExchangeDataWrapper.setData(requestData, to: request.targetPeerId, delivery: request.delivery)
         return .success(())
     }
 
