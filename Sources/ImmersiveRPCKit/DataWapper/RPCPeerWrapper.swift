@@ -69,6 +69,8 @@ public class RPCPeerWrapper {
     @ObservationIgnored private var standbyObservers: [() -> Void] = []
     /// 中継サーバーごとの再接続用トークン（同じ自端末を表すラッパー同士で共有する）
     @ObservationIgnored let resumeTokens: ResumeTokenStore
+    /// MultipeerConnectivity の接続直後に送る、自端末だけが知る値（`PeerHandshake`）
+    @ObservationIgnored let handshakeSecret: String
 
     /// `standby` が変わるたびに `handler` を呼ぶ
     func addStandbyObserver(_ handler: @escaping () -> Void) {
@@ -80,6 +82,7 @@ public class RPCPeerWrapper {
         self.myId = UUID()
         self.mine = RPCPeer(key: myId.uuidString, displayName: displayName)
         self.resumeTokens = ResumeTokenStore()
+        self.handshakeSecret = UUID().uuidString
     }
 
     /// `other` と同じ自端末の情報を持ち、`standby` は空のラッパーを作る
@@ -87,13 +90,15 @@ public class RPCPeerWrapper {
         self.myId = other.myId
         self.mine = other.mine
         self.resumeTokens = other.resumeTokens
+        self.handshakeSecret = other.handshakeSecret
     }
 
-    /// 同じ key を名乗るだけの別の端末を作る（再接続用トークンは共有しない。テスト用）
+    /// 同じ key を名乗るだけの別の端末を作る（再接続用トークンや hello の秘密の値は共有しない。テスト用）
     init(impersonating other: RPCPeerWrapper) {
         self.myId = other.myId
         self.mine = other.mine
         self.resumeTokens = ResumeTokenStore()
+        self.handshakeSecret = UUID().uuidString
     }
 
     /// `key` が一致する Peer がいなければ追加する

@@ -23,6 +23,8 @@ public class PeerManager: NSObject, RPCTransport {
     private var mcPeers: [String: MCPeerID] = [:]
     /// 探索中か（`stop()` / `disconnect()` の後に、切断の通知で探索を再開しないため）
     private var isDiscovering = false
+    /// 同じ key を名乗る別の端末による乗っ取りを防ぐ
+    private var handshake = PeerHandshake<MCPeerID>()
 
     public init(
         sendExchangeDataWrapper: ExchangeDataWrapper,
@@ -113,6 +115,7 @@ public class PeerManager: NSObject, RPCTransport {
             peerWrapper.remove(key: key)
         }
         mcPeers.removeAll()
+        handshake.removeAll()
     }
 
     private func sendRPC(_ data: Data, to peerIDs: [MCPeerID], delivery: RPCDelivery) {
@@ -126,6 +129,38 @@ public class PeerManager: NSObject, RPCTransport {
     }
 }
 
+// MARK: - Handshake
+
+@available(visionOS 26.0, *)
+extension PeerManager {
+    private func sendHello(to peerID: MCPeerID) {
+        do {
+            try session.send(
+                PeerHandshake<MCPeerID>.hello(secret: peerWrapper.handshakeSecret), toPeers: [peerID], with: .reliable)
+        } catch {
+            print("Error sending hello: \(error.localizedDescription)")
+        }
+    }
+
+    private func received(_ data: Data, from peerID: MCPeerID) {
+        let key = peerID.displayName
+        if let secret = PeerHandshake<MCPeerID>.secret(fromHello: data) {
+            switch handshake.receiveHello(key: key, secret: secret, from: peerID) {
+            case .accept:
+                mcPeers[key] = peerID
+                peerWrapper.add(RPCPeer(key: key))
+                print("Peer \(key) accepted. Standby count: \(peerWrapper.standby.count)")
+            case .reject:
+                print("[ImmersiveRPCKit] Ignored a connection that claims the key \(key) of a connected peer")
+            }
+            return
+        }
+        // 受け入れた接続からの RPC だけを、その key の送信元として渡す
+        guard handshake.isAccepted(peerID, key: key) else { return }
+        receiveExchangeDataWrapper.setData(data, from: RPCPeer.stableID(for: key))
+    }
+}
+
 @available(visionOS 26.0, *)
 extension PeerManager: MCSessionDelegate {
     public nonisolated func session(_ session: MCSession, peer peerID: MCPeerID, didChange state: MCSessionState) {
@@ -133,13 +168,12 @@ extension PeerManager: MCSessionDelegate {
             print("Peer \(peerID.displayName) changed state to \(state)")
             let key = peerID.displayName
             if state == .connected {
-                mcPeers[key] = peerID
-                peerWrapper.add(RPCPeer(key: key))
-                print("Peer \(key) reconnected/connected. Standby count: \(peerWrapper.standby.count)")
+                // 相手が hello を返してきて受け入れるまでは、standby に入れない
+                sendHello(to: peerID)
             }
             if state == .notConnected {
-                // 再接続で別の MCPeerID に置き換わっている場合は消さない
-                guard mcPeers[key] == nil || mcPeers[key] == peerID else { return }
+                // 再接続で別の MCPeerID に置き換わっている場合や、受け入れていない接続なら消さない
+                guard handshake.disconnected(peerID, key: key) else { return }
                 mcPeers[key] = nil
                 peerWrapper.remove(key: key)
 
@@ -157,10 +191,8 @@ extension PeerManager: MCSessionDelegate {
     }
 
     public nonisolated func session(_ session: MCSession, didReceive data: Data, fromPeer peerID: MCPeerID) {
-        // MCSession が確認した送信元（暗号化された接続の相手）を付けて渡す
-        let senderPeerId = RPCPeer.stableID(for: peerID.displayName)
         Task { @MainActor in
-            receiveExchangeDataWrapper.setData(data, from: senderPeerId)
+            received(data, from: peerID)
         }
     }
 

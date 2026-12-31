@@ -661,7 +661,7 @@ RPC 本体に入っている送信元の Peer ID（`RequestSchema.peerId`）は�
 `RPCModel` は、トランスポートが確認した本当の送信元と食い違うリクエストを捨てます。
 
 - **WebSocket**: 中継サーバーが付けた Peer ID
-- **MultipeerConnectivity**: 接続相手の `MCPeerID.displayName`（= key）から計算した Peer ID
+- **MultipeerConnectivity**: 接続の直後に、端末ごとの秘密の値を送り合います（hello）。ある key の接続がすでにあるとき、同じ秘密の値を持たない接続は受け入れません。そのため、近くの端末が他人の key（`MCPeerID.displayName`）を名乗って、接続中の端末になりすますことはできません。秘密の値は暗号化された MCSession の中でだけ送られます
 
 ハンドラの中で送信元が必要なときは、引数の Peer ID ではなく `RPCContext.senderPeerId` を使ってください。受信したリクエストを処理している間だけ値が入り、自端末で実行しているときは `nil` です。ハンドラの中から `run(localOnly:)` などで自端末のメソッドを呼んだ場合も、その中では `nil` になります。
 
